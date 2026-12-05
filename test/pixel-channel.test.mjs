@@ -26,3 +26,12 @@ test('a reply that is not in the format is rejected', () => {
   assert.throws(() => parseRawReply(fixture('preview-reply.lrp')), /unexpected reply/);
   assert.equal(parsePreviewReply(fixture('raw-reply.lrn')), null);
 });
+
+test('a RAW develop is brightened by the base look plus the camera\'s baseline exposure', async () => {
+  const { rawGain } = await import('../engine/src/color.js');
+  const { meta } = parseRawReply(fixture('raw-reply.lrn'));
+  assert.equal(rawGain(meta), 2 ** 1.9);   // RAW_EV 1.4 + baseline 0.5
+  const wild = { baselineExposure: 99 };
+  assert.equal(rawGain(wild), 2 ** 1.4);   // nonsense is ignored
+  assert.equal(wild.baselineExposure, 0);
+});

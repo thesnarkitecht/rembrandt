@@ -15,12 +15,17 @@
 export function createDeveloper(deps) {
   let borrowed = false, dirty = false, queue = Promise.resolve();
 
-  async function open(photo, opts = {}) {
-    // One session at a time on the shared engine.
+  // One user of the shared engine at a time, first come first served; → release().
+  async function take() {
     let done;
     const turn = queue;
     queue = new Promise((r) => { done = r; });
     await turn;
+    return done;
+  }
+
+  async function open(photo, opts = {}) {
+    const done = await take();
     try {
       const engine = deps.engine;
       borrowed = dirty = true;
@@ -49,10 +54,14 @@ export function createDeveloper(deps) {
   }
 
   // Puts the editor's photo back on the engine if a session used it; the viewer renders again.
+  // Waits its turn: a session still open keeps the engine until it closes.
   async function restore() {
-    const e = deps.viewer.photo();
-    if (dirty && e) await deps.viewer.show(e);
-    dirty = borrowed = false;
+    const done = await take();
+    try {
+      const e = deps.viewer.photo();
+      if (dirty && e) await deps.viewer.show(e);
+      dirty = borrowed = false;
+    } finally { done(); }
   }
 
   return { open, restore, get borrowed() { return borrowed; } };

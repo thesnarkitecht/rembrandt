@@ -98,3 +98,26 @@ test('a quick session (thumbnails) skips camera, lens and AI', async () => {
   assert.deepEqual(log.filter((x) => x[0] === 'lens'), [['lens', null]]);
   assert.equal(log.filter((x) => x[0] === 'prepare').length, 0);
 });
+
+test('a restore during a session waits until it closes, so the session keeps the engine', async () => {
+  const { log, developer } = setup();
+  const s = await developer.open({ id: 'b' });
+  const restored = developer.restore();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(log.some((x) => x[0] === 'show'), false);
+  await s.render(P(1), 4, 2);
+  s.close();
+  await restored;
+  assert.deepEqual(log.at(-1), ['show', 'open']);
+});
+
+test('a session closed after a failed render still lets the viewer back', async () => {
+  const { log, engine, developer } = setup();
+  engine.readPixels = () => { throw new Error('GL lost'); };
+  const s = await developer.open({ id: 'b' });
+  await assert.rejects(s.render(P(1), 4, 2));
+  s.close();
+  await developer.restore();
+  assert.deepEqual(log.at(-1), ['show', 'open']);
+  assert.equal(developer.borrowed, false);
+});

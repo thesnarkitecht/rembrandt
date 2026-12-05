@@ -124,7 +124,7 @@ export function defineJob(kind, { title, run }) { kinds.set(kind, { title, run }
 export function enqueue(kind, desc, { when, ...extra } = {}) {
   const def = kinds.get(kind);
   if (!def) throw new Error(`Unknown job kind: ${kind}`);
-  return addJob({ ...extra, kind, desc, when, title: def.title(desc), run: (job) => def.run(desc, job) });
+  return addJob({ ...extra, kind, desc, when, title: extra.title || def.title(desc), run: (job) => def.run(desc, job) });
 }
 
 // A job for this session only (its work can't be described for later): { title, kind, when, run(job) }.
@@ -223,5 +223,5 @@ export function restoreJobs() {
   let list = [];
   try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { /* ignore */ }
   unknown = list.filter((j) => !kinds.has(j.kind));
-  for (const j of list) if (kinds.has(j.kind)) enqueue(j.kind, j.desc, { when: j.when });
+  for (const j of list) if (kinds.has(j.kind)) enqueue(j.kind, j.desc, { when: j.when, title: j.title });   // the title it was shown with
 }

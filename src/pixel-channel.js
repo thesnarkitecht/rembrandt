@@ -4,7 +4,7 @@
 // defined in src-tauri/src/wire.rs and read here (parseRawReply, parsePreviewReply); both sides are
 // tested against the same files in test/fixtures.
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
-import { RAW_EV } from '../engine/src/color.js';
+import { rawGain } from '../engine/src/color.js';
 
 // Bytes a caller already read into `file.bytes` (an ArrayBuffer). Not Blob.prototype.bytes(), the
 // method every File has in Safari, the Mac and Linux apps (WebKit) and Firefox.
@@ -177,6 +177,7 @@ export async function developAhead(file, quality) {
   } catch { return false; }
 }
 
+// The request (query) and reply headers (X-Half, X-Cached) are described in src-tauri/src/pixels.rs.
 // Photos developed before come from the native side's disk cache (src-tauri/src/devcache.rs), and
 // a half-size request may get the stored full-size develop instead (`half` in the result says which).
 async function decodeNative(file, buffer, { quality, half, preview, long }) {
@@ -192,12 +193,11 @@ async function decodeNative(file, buffer, { quality, half, preview, long }) {
     buf = reply instanceof ArrayBuffer ? reply : new Uint8Array(reply).buffer;
   }
   const { w, h, meta, preview: pv, data } = parseRawReply(buf);
-  if (!(meta.baselineExposure > -20 && meta.baselineExposure < 20)) meta.baselineExposure = 0;
   meta.decodeMs = Math.round(performance.now() - t0);
   meta.native = true;
   if (cached) meta.timing = { cached: true };
   else if (meta.timing) meta.timing.transfer = meta.decodeMs - meta.timing.libraw - meta.timing.preview - meta.timing.convert;
-  return { ok: true, half: !!half, w, h, meta, gain: 2 ** (RAW_EV + meta.baselineExposure), data, preview: pv };
+  return { ok: true, half: !!half, w, h, meta, gain: rawGain(meta), data, preview: pv };
 }
 
 // Demosaic of a camera RAW with LibRaw. Resolves {w, h, data (RGBA half floats), gain, meta, preview,

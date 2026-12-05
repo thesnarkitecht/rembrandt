@@ -2,7 +2,7 @@
 // Output: full-resolution linear RGBA half-floats for the GPU, plus a small display-referred
 // 8-bit preview for thumbnails, picking and statistics.
 import createModule from './vendor/libraw/lumen-raw.js';
-import { toneFwd, rawLook, RAW_EV, SCENE_CONTRAST, sceneWhiteGain, SRGB_TO_REC2020 as A, REC2020_TO_SRGB as B } from '../engine/src/color.js';
+import { toneFwd, rawLook, rawGain, SCENE_CONTRAST, sceneWhiteGain, SRGB_TO_REC2020 as A, REC2020_TO_SRGB as B } from '../engine/src/color.js';
 
 let modPromise = null;
 let halfLUT = null;
@@ -91,8 +91,7 @@ self.onmessage = async ({ data: msg }) => {
     const dp = M._lr_data();
     const src = new Uint16Array(M.HEAPU8.buffer, dp, w * h * 3);
     // Default brightening (RAW_EV) plus the camera’s DNG baseline exposure.
-    if (!(meta.baselineExposure > -20 && meta.baselineExposure < 20)) meta.baselineExposure = 0;
-    const gain = 2 ** (RAW_EV + meta.baselineExposure);
+    const gain = rawGain(meta);
     const pv = wantPreview ? preview(src, w, h, gain) : null;
     const t2 = performance.now();
     const L = lut();
