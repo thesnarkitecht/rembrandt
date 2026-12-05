@@ -77,7 +77,7 @@ import { toneBase, adapt } from './adapt.js';
 import { writeDNG } from './merge.js';
 import { expandFrame, EXPANDS } from './expand.js';
 import { readExif } from './exif.js';
-import { addJob, breathe, whenQuiet, registerKind, restoreJobs, trackActivity } from './jobs.js';
+import { addJob, defineJob, enqueue, breathe, whenQuiet, restoreJobs, trackActivity } from './jobs.js';
 import { mountJobs } from './jobs-ui.js';
 import { mountWelcome, openPrivacyCheck } from './welcome.js';
 import { denoiseStrength } from './ai/panel-sr.js';
@@ -322,17 +322,15 @@ const app = {
   expand(kind, id = this.images[this.cur]?.id) {
     if (!id) throw new Error('Open a photo first');
     track('feature', `expand-${kind}`);
-    const e = this.images.find((x) => x.id === id);
     this.toast(`Generative Expand (${EXPANDS[kind].label}): added to background work`);
-    return addJob({ kind: 'expand', title: `Generative Expand · ${e?.name || ''}`, desc: { id, kind }, run: (job) => expandPhoto(id, kind, job) });
+    return enqueue('expand', { id, kind });
   },
   // HDR from one photo (hdr-one.js): queued; the fused linear DNG appears beside the original.
   hdrFromOne(strength = 'natural', id = this.images[this.cur]?.id) {
     if (!id) throw new Error('Open a photo first');
     track('feature', `hdr-one-${strength}`);
-    const e = this.images.find((x) => x.id === id);
     this.toast(`HDR from one photo (${HDR_ONE[strength].label}): added to background work`);
-    return addJob({ kind: 'hdr-one', title: `HDR from one photo · ${e?.name || ''}`, desc: { id, strength }, run: (job) => hdrOnePhoto(id, strength, job) });
+    return enqueue('hdr-one', { id, strength });
   },
   // AI Denoise (ai/denoise.js): queued; a denoised linear DNG appears beside each original.
   denoise({ strength = 0.5, ids, when } = {}) {
@@ -2305,8 +2303,9 @@ const smartSay = (t) => { smartState.progress = t; smartState.listeners.forEach(
 function queueSmartIndex() {
   if (!prefs.smartSearch || !aiOn() || smartQueued) return;
   smartQueued = true;
-  addJob({ kind: 'smart-index', title: 'Smart search', when: 'now', desc: {}, run: runSmartIndex });
+  enqueue('smart-index', {}, { when: 'now' });
 }
+defineJob('smart-index', { title: () => 'Smart search', run: (d, job) => { smartQueued = true; return runSmartIndex(job); } });
 async function runSmartIndex(job) {
   try {
     if (!(await clip.downloaded())) smartSay('Downloading the search model…');
@@ -2343,7 +2342,7 @@ async function smartScores(q) {
 // The hero: the photo open in the editor when it is one of them, else the first selected.
 const heroOf = (ids) => { const cur = app.images[app.cur]; return cur && ids.includes(cur.id) ? cur : byIds(ids)[0]; };
 function queueConsistent(ids, heroId) {
-  return addJob({ kind: 'consistent', title: `Make consistent · ${plural(ids.length)}`, when: 'now', desc: { ids, heroId }, run: (job) => runConsistent(ids, heroId, job) });
+  return enqueue('consistent', { ids, heroId }, { when: 'now' });
 }
 // Puts photo `e` on the engine (RAWs developed at half size) and returns a renderer for its settings.
 const MATCH_PX = 256;
@@ -2358,6 +2357,7 @@ async function matchRenderer(e) {
     close: s.close,
   };
 }
+defineJob('consistent', { title: (d) => `Make consistent · ${plural(d.ids.length)}`, run: (d, job) => runConsistent(d.ids, d.heroId, job) });
 async function runConsistent(ids, heroId, job) {
   const hero = app.images.find((x) => x.id === heroId), list = byIds(ids).filter((e) => e !== hero);
   if (!hero || !list.length) return;
@@ -2391,8 +2391,9 @@ async function runConsistent(ids, heroId, job) {
 // Culling (cull.js) as a background job: per photo, sharpness and eyes from a 1024 px decode, then
 // the best of each burst is picked and clear misses rejected. One Undo puts every flag back.
 function queueCull(ids) {
-  return addJob({ kind: 'cull', title: `Pick the best · ${plural(ids.length)}`, when: 'now', desc: { ids }, run: (job) => runCull(ids, job) });
+  return enqueue('cull', { ids }, { when: 'now' });
 }
+defineJob('cull', { title: (d) => `Pick the best · ${plural(d.ids.length)}`, run: (d, job) => runCull(d.ids, job) });
 async function runCull(ids, job) {
   const list = byIds(ids), items = [];
   const takenAt = (e) => (e.meta?.timestamp ? e.meta.timestamp * 1000 : e.lastModified || 0);
@@ -2434,8 +2435,11 @@ async function runCull(ids, job) {
 function queueDenoise(id, strength, when) {
   const e = app.images.find((x) => x.id === id);
   if (!e) return null;
-  return addJob({ kind: 'denoise', title: `AI Denoise · ${e.name}`, when, desc: { id, strength }, run: (job) => denoisePhoto(id, strength, job) });
+  return enqueue('denoise', { id, strength }, { when });
 }
+// Background job kinds below are named after their photo (the photo may be gone by the time one runs).
+const photoName = (id) => app.images.find((x) => x.id === id)?.name || '';
+defineJob('denoise', { title: (d) => `AI Denoise · ${photoName(d.id)}`, run: (d, job) => denoisePhoto(d.id, d.strength, job) });
 async function denoisePhoto(id, strength, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2517,6 +2521,7 @@ async function importBeside(e, r, { model, suffix, adjust = () => {} }) {
   if (made) refreshThumbs([made]);
   return made;
 }
+defineJob('expand', { title: (d) => `Generative Expand · ${photoName(d.id)}`, run: (d, job) => expandPhoto(d.id, d.kind, job) });
 async function expandPhoto(id, kind, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2536,6 +2541,7 @@ async function expandPhoto(id, kind, job) {
   app.toast(`Expanded copy of “${e.name}” is ready`, made ? { action: { label: 'Open', onClick: () => openInEditor(made.id) } } : {});
   return { w: r.w, h: r.h };
 }
+defineJob('hdr-one', { title: (d) => `HDR from one photo · ${photoName(d.id)}`, run: (d, job) => hdrOnePhoto(d.id, d.strength, job) });
 async function hdrOnePhoto(id, strength, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2584,10 +2590,13 @@ function mergePhotos(ids, kind, when) {
   track('feature', `merge-${kind}`);
   const M = MERGES[kind];
   if (ids.length < M.min) { app.toast(`Select at least ${M.min} photos`); return null; }
-  const first = app.images.find((e) => ids.includes(e.id));
   app.toast(`${M.name}: added to background work`);
-  return addJob({ kind: 'merge', title: `${M.name} · ${plural(ids.length)}${first ? ` from ${first.name}` : ''}`, when, desc: { ids, kind }, run: (job) => runMerge(ids, kind, job) });
+  return enqueue('merge', { ids, kind }, { when });
 }
+defineJob('merge', {
+  title: (d) => { const first = app.images.find((e) => d.ids.includes(e.id)); return `${MERGES[d.kind].name} · ${plural(d.ids.length)}${first ? ` from ${first.name}` : ''}`; },
+  run: (d, job) => runMerge(d.ids, d.kind, job),
+});
 async function runMerge(ids, kind, job) {
   const M = MERGES[kind];
   const takenAt = (e) => (e.meta?.timestamp ? e.meta.timestamp * 1000 : e.lastModified || 0);
@@ -3565,14 +3574,7 @@ function boot() {
   window.lumen = app; // handy for debugging from the console
   albums.loadAlbums().then(loadCatalog).then(() => folders.loadFolders().catch((e) => console.warn(e))).then(() => {
     refreshLibrary();
-    // Background work: kinds that can come back after a restart, then last session's queue.
-    registerKind('denoise', (d, job) => denoisePhoto(d.id, d.strength, job));
-    registerKind('expand', (d, job) => expandPhoto(d.id, d.kind, job));
-    registerKind('hdr-one', (d, job) => hdrOnePhoto(d.id, d.strength, job));
-    registerKind('merge', (d, job) => runMerge(d.ids, d.kind, job));
-    registerKind('cull', (d, job) => runCull(d.ids, job));
-    registerKind('smart-index', (d, job) => { smartQueued = true; return runSmartIndex(job); });
-    registerKind('consistent', (d, job) => runConsistent(d.ids, d.heroId, job));
+    // Background work: last session's queue (job kinds are defined with defineJob, beside their work).
     restoreJobs();
     developAheadLater(app.images, { restart: true });   // photos the last session didn't get to
     sweepFolders(true);

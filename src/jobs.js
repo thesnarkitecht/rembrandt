@@ -28,7 +28,8 @@ let lastInput = performance.now();
 let current = null;                     // running job
 const jobs = [];
 const listeners = new Set();
-const handlers = new Map();             // kind → (desc, job) => Promise, for jobs restored after a restart
+const kinds = new Map();                // kind → { title(desc), run(desc, job) } (defineJob)
+let unknown = [];                       // saved jobs of kinds this version doesn't define: kept
 const KEY = 'rembrandt:jobs';
 
 export const onJobsChange = (f) => { listeners.add(f); return () => listeners.delete(f); };
@@ -114,9 +115,21 @@ export function chunker(initial, min, max) {
 
 // ------------------------------------------------------------------ the queue
 
-// { title, kind, when: 'now' | 'away' | 'tonight', run(job) → Promise, desc? (to restore later) }
+// A kind of background job, defined once: its title and its work, both from a plain description
+// (which photos, which settings), so a job queued for later comes back after a restart.
+export function defineJob(kind, { title, run }) { kinds.set(kind, { title, run }); }
+
+// Queues a job of a defined kind. `when`: 'now' | 'away' | 'tonight' (default: Settings).
+// `extra`: more job fields (e.g. photoId for its progress card).
+export function enqueue(kind, desc, { when, ...extra } = {}) {
+  const def = kinds.get(kind);
+  if (!def) throw new Error(`Unknown job kind: ${kind}`);
+  return addJob({ ...extra, kind, desc, when, title: def.title(desc), run: (job) => def.run(desc, job) });
+}
+
+// A job for this session only (its work can't be described for later): { title, kind, when, run(job) }.
 export function addJob(spec) {
-  const job = { id: uid(), when: spec.when || prefs.aiWhen || 'now', progress: 0, state: 'queued', added: Date.now(), ...spec };
+  const job = { id: uid(), progress: 0, state: 'queued', added: Date.now(), ...spec, when: spec.when || prefs.aiWhen || 'now' };
   job.setProgress = (f, note) => { job.progress = Math.max(0, Math.min(1, f)); if (note !== undefined) job.note = note; emit(false); };
   jobs.push(job);
   emit();
@@ -175,7 +188,7 @@ async function pump() {
     }
   } finally { pumping = false; }
 }
-setInterval(pump, 15e3);
+setInterval(pump, 15e3).unref?.();   // unref: under Node (tests) it doesn't keep the process alive
 document.addEventListener('visibilitychange', () => pump());
 
 async function wakeLock() {
@@ -197,22 +210,18 @@ export function setPerf(v) { prefs.perf = v; savePrefs(); }
 
 // ------------------------------------------------------------------ remembered across restarts
 
-export function registerKind(kind, run) { handlers.set(kind, run); }
-
 let restored = false;
 function persist() {
   if (!restored) return;
-  const keep = jobs.filter((j) => j.state === 'queued' && j.desc && handlers.has(j.kind)).map(({ kind, title, when, desc }) => ({ kind, title, when, desc }));
-  try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch { /* ignore */ }
+  const keep = jobs.filter((j) => j.state === 'queued' && j.desc && kinds.has(j.kind)).map(({ kind, title, when, desc }) => ({ kind, title, when, desc }));
+  try { localStorage.setItem(KEY, JSON.stringify([...keep, ...unknown])); } catch { /* ignore */ }
 }
-// After the library is loaded: queued jobs from last time come back.
+// After the library is loaded (and every kind is defined): queued jobs from last time come back.
 export function restoreJobs() {
   if (restored) return;
   restored = true;
   let list = [];
   try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { /* ignore */ }
-  for (const j of list) {
-    const run = handlers.get(j.kind);
-    if (run) addJob({ ...j, run: (job) => run(j.desc, job) });
-  }
+  unknown = list.filter((j) => !kinds.has(j.kind));
+  for (const j of list) if (kinds.has(j.kind)) enqueue(j.kind, j.desc, { when: j.when });
 }
