@@ -50,4 +50,4 @@ export class AiOffError extends Error {
 export function assertAi() { if (!aiOn()) throw new AiOffError(); }
 
 // Adjustment groups that need a model; while AI is off they render as if switched off.
-export const AI_GROUPS = ['refocus', 'lens', 'background', 'enhance', 'relight', 'light', 'sky', 'atmos', 'rays', 'skin', 'motion'];
+export const AI_GROUPS = ['refocus', 'lens', 'background', 'enhance', 'relight', 'studio', 'sky', 'atmos', 'rays', 'skin', 'motion'];
