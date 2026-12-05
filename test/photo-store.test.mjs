@@ -66,3 +66,14 @@ test('a change read from the sidecar syncs but is not written back over it', () 
   assert.equal(pushed.length, 1);
   assert.deepEqual(sidecars, []);
 });
+
+test('an edit changed in place still counts as a change', () => {
+  const { store, pushed, photo } = setup();
+  const params = { exposure: 0 };
+  store.update(photo, { params });
+  params.exposure = 1;   // the editor keeps working on the same object
+  photo.updatedAt = 1000;
+  store.update(photo, { params });
+  assert.equal(pushed.length, 2);
+  assert.equal(photo.updatedAt, 5000);
+});

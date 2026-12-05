@@ -9,13 +9,14 @@ export const FIELDS = {
 const has = (k, what) => (FIELDS[k] || 'local').includes(what);
 export const SYNCED = Object.keys(FIELDS).filter((k) => has(k, 'sync'));
 
+// An object value always counts as changed: the editor changes an edit in place.
 // `from`: 'remote' for a change that came from another device or a backup (written here, not sent
 // back); 'sidecar' for one read from the sidecar (synced, but not written back over the file).
 export function createPhotoStore({ catalog, cloud, sidecar, now = Date.now }) {
   return {
     update(photo, patch, { from } = {}) {
       const keys = Object.keys(patch);
-      const sync = !from || from === 'sidecar' ? keys.some((k) => has(k, 'sync') && photo[k] !== patch[k]) : false;
+      const sync = !from || from === 'sidecar' ? keys.some((k) => has(k, 'sync') && (photo[k] !== patch[k] || typeof patch[k] === 'object')) : false;
       const side = !from && keys.some((k) => has(k, 'sidecar'));
       Object.assign(photo, patch);
       if (sync) photo.updatedAt = now();
