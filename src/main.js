@@ -13,7 +13,7 @@ import { localAdjustments } from './local-adjust.js';
 import { ai, detectFaces } from './ai/ai.js';
 import { focusOf, sharpOf, FOCUS_PX, decide as cullDecide } from './cull.js';
 import { openCompare } from './compare-view.js';
-import { lensPass, chain, setBackgroundImage, hasBackgroundImage, quality as lensQuality, lensActive } from './ai/lens.js';
+import { lensPass, setBackgroundImage, hasBackgroundImage, quality as lensQuality, lensActive } from './ai/lens.js';
 import { refocusPass, refocusActive } from './ai/refocus.js';
 import { studioPass, motionPass } from './ai/studio.js';
 import { buildAIPanel } from './ai/panel-ai.js';
@@ -58,7 +58,7 @@ import { LOOKS, lookTable, parseCube } from './looks.js';
 import { RetouchOverlay, buildRetouchPanel, retouchState, deleteSelected, newSourceForSelected } from './tool-retouch.js';
 import { WarpOverlay, buildWarpPanel, needsFaces, ensureFaces } from './tool-warp.js';
 import { faceShape } from './warp.js';
-import { warpPass, chainPasses } from './warp.js';
+import { warpPass } from './warp.js';
 import { buildPresetsPanel, allPresets } from './panel-presets.js';
 import { computeHistogram, drawHistogram } from './histogram.js';
 import { openExport, renderExport, renderPixels } from './export.js';
@@ -403,7 +403,7 @@ const app = {
     }
     if (kind === 'point') {
       // The colour as the Point Color stage sees it (after white balance and tone), from the GPU.
-      const [L, a, b] = this.engine.probeColor(effectiveParams(this.renderParams()), uv[0], uv[1]);
+      const [L, a, b] = this.engine.probeColor(this.renderParams(), uv[0], uv[1]);
       const swatch = '#' + this.sourceAt(uv).map((x) => Math.round(255 * clamp(x, 0, 1) ** (1 / 2.2)).toString(16).padStart(2, '0')).join('');
       (this.params.pointColor ||= []).push({ L, a, b, swatch, hue: 0, sat: 0, lum: 0, range: 50 });
       this.state.pointColor = this.params.pointColor.length - 1;
@@ -2832,16 +2832,15 @@ function loadLook(eng, p) {
   }
   return lutLoads.get(key);
 }
+// Every engine entry point renders these settings (see setResolver in engine/src/engine.js).
+const resolveSettings = (eng, p) => { loadLook(eng, p); return withCam(eng, effectiveParams(p)); };
 class AppEngine extends Engine {
-  render(p, v) { loadLook(this, p); return super.render(withCam(this, effectiveParams(p)), { bg: canvasBg, ...v }); }
-  renderBefore(p, v) { return super.renderBefore(effectiveParams(p), { bg: canvasBg, ...v }); }
-  readPixels(p, w, h, v) { loadLook(this, p); return super.readPixels(withCam(this, effectiveParams(p)), w, h, v); }
   async exportPixels(p, cropW, cropH, outH, ...rest) {
     await loadLook(this, p);
     // Larger than the on-screen level: needs the full-size develop of the open photo.
     const e = app.images[app.cur];
     if (!developer.borrowed && e?.linear?.half && outH > this.levelSize('preview').h * cropH) await fullDevelop(e);
-    return super.exportPixels(withCam(this, effectiveParams(p)), cropW, cropH, outH, ...rest);
+    return super.exportPixels(p, cropW, cropH, outH, ...rest);
   }
 }
 // Imports a .cube file as a look for every photo, and applies it to this one.
@@ -3488,7 +3487,7 @@ function boot() {
   canvasBg = cssRGB('--canvas');
   onThemeChange(() => {
     canvasBg = cssRGB('--canvas');
-    if (app.engine) app.engine.beforeKey = null;
+    app.engine?.setBackground(canvasBg);
     app.refreshPanel();
     app.requestRender();
   });
@@ -3503,13 +3502,16 @@ function boot() {
   document.querySelectorAll('[data-icon]').forEach((n) => n.prepend(icon(n.dataset.icon)));
   try {
     app.engine = new AppEngine(canvas);
-    app.engine.hostPasses = chain(refocusPass, localAdjustments, studioPass, lensPass, motionPass);
+    app.engine.setResolver((p) => resolveSettings(app.engine, p));
+    app.engine.setBackground(canvasBg);
+    for (const pass of [refocusPass, localAdjustments, studioPass, lensPass, motionPass]) app.engine.use('host', pass);
     refocusPass.wake = () => app.requestRender();
     // Test hook: ?debug exposes the app to automated checks.
     if (new URLSearchParams(location.search).has('debug')) { window.__rembrandt = app; app._draft = draft; app._import = importApi; app._open = openInEditor; app._similar = findSimilar; app._merge = mergePhotos; app._watch = applyWatch; app._library = () => library; app._cull = runCull; app._consistent = runConsistent; app._matchRenderer = matchRenderer; }
     if (!prefs.since) { prefs.since = Date.now(); savePrefs(); }   // for "Since you switched" in Settings
-    app.engine.sourcePasses = chainPasses(warpPass, retouchPasses);
-    fillHooks.onReady = () => { if (app.engine.L) app.engine.L.baseKey = null; app.requestRender(); };
+    app.engine.use('source', warpPass);
+    app.engine.use('source', retouchPasses);
+    fillHooks.onReady = () => app.requestRender();
     ai.onChange(() => { if (app.state.tool === 'ai' || app.state.tool === 'masks') app.refreshPanel(); app.requestRender(); });
     // The shaders compile once the window has painted, not before it.
     setTimeout(() => app.engine.warm().catch((err) => { if (!app.img) cantRun(err); else console.error(err); }), 0);

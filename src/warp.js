@@ -103,12 +103,13 @@ void main() {
 }`;
 
 // The engine source pass (see Engine.baseStage): the photo through the field, into its own target.
+const warpState = new WeakMap();   // engine → { prog, tex, key }
 export const warpPass = {
   key(p) { return warpActive(p.warp) ? JSON.stringify(p.warp) : ''; },
   run(engine, p, target) {
     const gl = engine.gl;
-    engine._warp ||= { prog: engine.program(WARP), tex: null, key: '' };
-    const W = engine._warp, aspect = target.w / target.h, key = JSON.stringify(p.warp) + aspect.toFixed(4);
+    if (!warpState.has(engine)) warpState.set(engine, { prog: engine.program(WARP), tex: null, key: '' });
+    const W = warpState.get(engine), aspect = target.w / target.h, key = JSON.stringify(p.warp) + aspect.toFixed(4);
     if (W.key !== key) {
       const f = warpField(p.warp, aspect);
       if (!W.tex) {
@@ -127,12 +128,3 @@ export const warpPass = {
   },
 };
 
-// Several source passes in order (Reshape, then Retouch): one key, each pass on the last's result.
-export const chainPasses = (...passes) => ({
-  key: (p) => passes.map((s) => s.key(p)).join('\u0001').replace(/^\u0001+$/, ''),
-  run(engine, p, target) {
-    let cur = target;
-    for (const s of passes) if (s.key(p)) cur = s.run(engine, p, cur) || cur;
-    return cur;
-  },
-});
