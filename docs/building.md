@@ -9,6 +9,7 @@ dependencies).
 ```sh
 npm ci
 npm run check                     # syntax and import check of every module
+npm test                          # unit tests (Node's test runner; test/*.test.mjs)
 npx http-server -c-1 .            # http://localhost:8080
 ```
 
