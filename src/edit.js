@@ -1,8 +1,9 @@
 // Edit session: turns a stored edit into a live one (hydrate), and is the one way to replace the
 // photo's current edit, so every path (snapshot, preset, undo, edit with words, sync, sidecar,
 // catalog import) gets the same history, mask repair, AI, panel, saving and render.
+// Snapshots are stored with the photo but kept on this device: see the field policy in photo-store.js.
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
-import { clone, deepMerge } from './util.js';
+import { clone, deepMerge, setPath } from './util.js';
 import { defaultParams } from './params.js';
 
 // Stored edit → live edit for a photo of this aspect. A missing or unknown version gives the defaults.
@@ -49,6 +50,7 @@ export function createEditSession(fx) {
     get params() { return params; },
     // Slider moves and other in-place changes; commit() when they settle.
     set params(p) { params = p; },
+    set(path, v) { if (params) setPath(params, path, v); },
     // A newly opened photo (or none): fresh history, its last mask selected.
     open(p) {
       params = p;

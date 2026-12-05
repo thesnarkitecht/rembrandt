@@ -70,7 +70,7 @@ import { createDevelopFX } from './develop-fx.js';
 import { begin as beginProgress, setJobPhotos } from './portrait-progress.js';
 import { createDirect } from './direct.js';
 import { createCommandBar } from './command.js';
-import { el, svgEl, clamp, clone, debounce, setPath, srgbToLinear, uid, warmDownloads, deepMerge } from './util.js';
+import { el, svgEl, clamp, clone, debounce, srgbToLinear, uid, warmDownloads, deepMerge } from './util.js';
 import { icon } from './icons.js';
 import { sliderHooks, closeMenu, popMenu, button } from './ui.js';
 import { displayToScene, solveWhiteBalance, RAW_EV } from '../engine/src/color.js';
@@ -148,7 +148,7 @@ const app = {
   view: { mode: 'edit', fit: true, scale: 1, pan: [0, 0], fitScale: 1 },
 
   // ------------------------------------------------------------ edits
-  set(path, v) { setPath(this.params, path, v); if (this.state.sliding) perf.dragInput(); this.requestRender(); },
+  set(path, v) { edits.set(path, v); if (this.state.sliding) perf.dragInput(); this.requestRender(); },
   // The camera's built-in lens correction for the open photo (src/lens.js), or null.
   lensProfile() { return this.images[this.cur]?.lensProfile || null; },
 
@@ -787,8 +787,6 @@ function newEntry(rec) {
 
 async function loadCatalog() {
   const recs = await catalog.listPhotos();
-  // Edits made before profiles existed keep the look they were made with (Rembrandt Standard).
-  for (const r of recs) if (r.edited && r.params?.v === 1 && !('profile' in r.params)) r.params.profile = 'standard';
   // A linked photo without a copy here is back in its service after a restart.
   app.images = recs.map((r) => newEntry(r.linked && !r.stored && !r.src ? { ...r, offline: true } : r));
   await finishPendingDeletes();
@@ -1441,11 +1439,11 @@ app.cameraMatch = {
       read(files[0]);
       // Each RAW rendered with default settings on the editor's engine (borrowed: the viewer
       // holds still), exactly as the editor would show it, from a small develop (800 px: the fit
-      // looks at 160 px).
+      // looks at 160 px). With its preview: the scene statistics the editor renders with come from it.
       const render = async (file) => {
         const f = await read(file), next = files[files.indexOf(file) + 1];
         if (next) read(next);
-        const s = await developer.open({ raw: true }, { file: f, rawOpts: { half: 1, background: true, preview: false, long: 800 } });
+        const s = await developer.open({ raw: true }, { file: f, rawOpts: { half: 1, background: true, long: 800 } });
         try {
           if (s.camKey !== key) return null;
           const p = defaultParams(s.aspect), w = 640, h = Math.round(w / s.aspect);

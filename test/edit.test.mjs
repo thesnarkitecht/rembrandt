@@ -145,3 +145,18 @@ test('commit after an in-place change adds one Undo step', () => {
   s.undo();
   assert.equal(s.params.exposure, 0);
 });
+
+test('set changes one setting in place, and commit makes it one Undo step', () => {
+  const fx = fakeEffects();
+  const s = createEditSession(fx);
+  s.open(edit());
+  s.set('exposure', 0.4);
+  s.set('ai.light.amount', 30);
+  assert.equal(s.params.exposure, 0.4);
+  assert.equal(s.params.ai.light.amount, 30);
+  assert.equal(fx.count('persist'), 0);
+  s.commit();
+  s.undo();
+  assert.equal(s.params.exposure, 0);
+  assert.equal(s.params.ai.light.amount, edit().ai.light.amount);
+});

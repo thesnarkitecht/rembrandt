@@ -63,3 +63,46 @@ test('queuing an unknown kind is an error, not a job that can never run', async 
   const a = await load();
   assert.throws(() => a.enqueue('nope', {}), /Unknown job kind/);
 });
+
+test('a restored job keeps the title it was queued with, even when it can no longer be made', async () => {
+  localStorage.clear();
+  localStorage.setItem('rembrandt:jobs', JSON.stringify([{ kind: 'denoise', title: 'AI Denoise · beach.dng', when: 'away', desc: { id: 'gone' } }]));
+  const a = await load();
+  a.defineJob('denoise', { title: () => 'AI Denoise · ', run: async () => {} });
+  a.restoreJobs();
+  assert.equal(a.allJobs()[0].title, 'AI Denoise · beach.dng');
+});
+
+test('an away job waits until the page is hidden', async () => {
+  localStorage.clear();
+  const a = await load();
+  const ran = [];
+  a.defineJob('cull', { title: () => 'Pick the best', run: async (d) => { ran.push(d.n); } });
+  a.restoreJobs();
+  const job = a.enqueue('cull', { n: 1 }, { when: 'away' });
+  await settle(); await settle();
+  assert.deepEqual(ran, []);
+  document.hidden = true;
+  try {
+    a.reschedule(job.id, 'away');   // a nudge to look again, as the visibility listener gives
+    await settle(); await settle();
+    assert.deepEqual(ran, [1]);
+  } finally { document.hidden = false; }
+});
+
+test('a tonight job waits for the night window', async () => {
+  localStorage.clear();
+  const a = await load();
+  const ran = [];
+  a.defineJob('cull', { title: () => 'Pick the best', run: async (d) => { ran.push(d.n); } });
+  a.restoreJobs();
+  const job = a.enqueue('cull', { n: 2 }, { when: 'tonight' });
+  await settle(); await settle();
+  assert.deepEqual(ran, []);
+  mock.timers.setTime(new Date(2026, 11, 6, 2, 0).getTime());
+  try {
+    a.reschedule(job.id, 'tonight');
+    await settle(); await settle();
+    assert.deepEqual(ran, [2]);
+  } finally { mock.timers.setTime(new Date(2026, 11, 5, 12, 0).getTime()); }
+});

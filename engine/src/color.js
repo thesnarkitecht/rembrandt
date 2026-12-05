@@ -96,6 +96,12 @@ export function hueToOkDir(deg) {
 // exposure than metering (applied as decode gain), and a hue twist that turns violet-leaning blues
 // toward cyan, as camera looks and profiles do (blue light otherwise renders purple).
 export const RAW_EV = 1.4;
+// The decode gain of a RAW: the base look plus the camera's DNG baseline exposure (a nonsense
+// baseline is set to 0 in `meta`). Both decoders, native and WebAssembly, use it.
+export function rawGain(meta) {
+  if (!(meta.baselineExposure > -20 && meta.baselineExposure < 20)) meta.baselineExposure = 0;
+  return 2 ** (RAW_EV + meta.baselineExposure);
+}
 // Chroma of the base look. The RGB tone curve (sceneTone) matches Camera Raw's colourfulness on
 // charts, which runs about a quarter above the cameras' own JPEGs on real scenes; this brings RAWs to
 // a little above the camera JPEG (Sony, Canon), which is what people compare them with.
