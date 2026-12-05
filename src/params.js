@@ -88,7 +88,7 @@ export const GROUPS = {
   refocus: ['ai.refocus'],
   lens: ['ai.blur'],
   background: ['ai.bg'],
-  enhance: ['ai.enhance'], relight: ['ai.relight'], light: ['ai.light'], sky: ['ai.sky'], atmos: ['ai.atmos'], rays: ['ai.rays'], skin: ['ai.skin'], motion: ['ai.motion'],
+  enhance: ['ai.enhance'], relight: ['ai.relight'], studio: ['ai.light'], sky: ['ai.sky'], atmos: ['ai.atmos'], rays: ['ai.rays'], skin: ['ai.skin'], motion: ['ai.motion'],
   masks: ['masks'],
 };
 

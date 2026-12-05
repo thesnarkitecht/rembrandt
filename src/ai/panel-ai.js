@@ -46,7 +46,7 @@ export function buildAIPanel(app) {
   // ---- studio light: one click for a set-up, then shape it
   if (!A().light) A().light = structuredClone(D.light);
   const KL = () => (A().light ||= structuredClone(D.light));
-  const light = sec('Studio Light', 'light', 'light', 'sun', true);
+  const light = sec('Studio Light', 'light', 'studio', 'sun', true);
   const lightChips = el('div', { class: 'chips' });
   const paintLight = () => lightChips.replaceChildren(...[['none', 'None', D.light], ...Object.entries(LIGHTS).map(([k, [n, v]]) => [k, n, v])].map(([k, n, v]) => {
     const cur = (KL().preset || 'none') === k;
