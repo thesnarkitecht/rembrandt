@@ -30,6 +30,7 @@ import { openExternal } from './account-online.js';
 import { startUpdateChecks, updateState } from './update-check.js';
 import { defaultParams, withSettings, developSettings, effectiveParams } from './params.js';
 import { hydrate, createEditSession } from './edit.js';
+import { createDeveloper } from './develop-session.js';
 import * as catalog from './catalog.js';
 import { buildLibrary } from './library.js';
 import { ring, fmtBytes } from './ring.js';
@@ -282,7 +283,7 @@ const app = {
     const key = `${cur.id}|${JSON.stringify(this.params)}`;
     if (srCache?.key === key) return srCache.image;
     srCache = null;
-    if (engineDirty) { await applySource(cur); engineDirty = false; }
+    await restoreEngine();
     await ai.ensure(cur, this.params);
     const { image } = await renderPixels(this);
     srCache = { key, image };
@@ -566,7 +567,7 @@ const app = {
 
   renderNow() {
     const E = this.engine;
-    if (!this.img || !E?.L || this._borrowed) return;
+    if (!this.img || !E?.L || developer.borrowed) return;
     const tFrame = performance.now();
     const d = DPR();
     const cw = Math.max(1, Math.round(viewer.clientWidth * d)), ch = Math.max(1, Math.round(viewer.clientHeight * d));
@@ -978,27 +979,22 @@ function applyImported(e, st) {
 }
 
 // A small thumbnail with the photo's edits, rendered from its preview.
+// Leaves the engine borrowed: the caller restores it (restoreEngine) when its batch is done.
 async function editedThumb(bitmap, params, aspect) {
+  let s = null;
   try {
-    engineDirty = true;
-    await app.engine.setImage({ kind: 'display', bitmap }, computeStats(sampleData(bitmap)));
-    app.engine.camKey = null;
+    s = await developer.open({}, { bitmap, aspect, quick: true });
     const { crop } = params.geometry;
     const ar = crop.w / crop.h, long = 360;
     const w = Math.max(1, Math.round(ar >= 1 ? long : long * ar)), h = Math.max(1, Math.round(ar >= 1 ? long / ar : long));
-    const px = app.engine.readPixels(params, w, h, { ...outputMatsFor(params, aspect, w, h), scale: h / crop.h, cropTest: true });
+    const px = await s.render(params, w, h);
     const c = el('canvas', { width: w, height: h });
     c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), w, h), 0, 0);
     return await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.86));
-  } catch (err) { console.warn(err); return null; }
+  } catch (err) { console.warn(err); return null; } finally { s?.close(); }
 }
 
-async function restoreEngine() {
-  const cur = app.images[app.cur];
-  // A photo still opening has no pixels yet; opening it points the engine at it anyway.
-  if (engineDirty && cur && app.img && (cur.linear || cur.bitmap)) { await applySource(cur); app.requestRender(); }
-  engineDirty = false;
-}
+const restoreEngine = () => developer.restore();
 
 // Imports photos. Each item is { file } or { src: { folder, rel } } for a photo in a synced folder,
 // plus optional { xmp, lr, adobe } describing where its edits come from.
@@ -1178,6 +1174,7 @@ async function makeVirtualCopy(id) {
     name: `Copy ${n}`, rating: e.rating || 0, flag: 0, label: e.label || '', keywords: [...(e.keywords || [])],
     params: e.params ? clone(e.params) : null, collections: [],
   }, file, e.bitmap);
+  await restoreEngine();
   if (!vc) return;
   refreshLibrary();
   renderStrip();
@@ -1455,18 +1452,15 @@ app.cameraMatch = {
       // Each RAW rendered with default settings on the editor's engine (borrowed: the viewer
       // holds still), exactly as the editor would show it, from a small develop (800 px: the fit
       // looks at 160 px).
-      app._borrowed = true;
       const render = async (file) => {
         const f = await read(file), next = files[files.indexOf(file) + 1];
         if (next) read(next);
-        const lin = await decodeRawLinear(f, { quality: prefs.rawQuality, half: 1, background: true, preview: false, long: 800 });
-        if (cameraKey(lin.meta) !== key) return null;
-        engineDirty = true;
-        await app.engine.setImage({ kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain }, {});
-        app.engine.camKey = null;
-        app.engine.setLensProfile((await readLensProfile(f).catch(() => null)) || (lin.meta?.lens ? await lensfunProfile(lin.meta).catch(() => null) : null));
-        const aspect = lin.w / lin.h, p = defaultParams(aspect), w = 640, h = Math.round(w / aspect);
-        return { data: app.engine.readPixels(p, w, h, { ...outputMatsFor(p, aspect, w, h), scale: h / p.geometry.crop.h, cropTest: true }), w, h };
+        const s = await developer.open({ raw: true }, { file: f, rawOpts: { half: 1, background: true, preview: false, long: 800 } });
+        try {
+          if (s.camKey !== key) return null;
+          const p = defaultParams(s.aspect), w = 640, h = Math.round(w / s.aspect);
+          return { data: await s.render(p, w, h), w, h };
+        } finally { s.close(); }
       };
       const cameraJpeg = async (file) => { const f = await read(file); reads.delete(file); return decodeCameraJpeg(f, 640); };
       const r = await learnCamera(files, { render, decodeFile: cameraJpeg }, (x) => { if (x < 1) app.toast(`Learning your ${key}’s color… ${Math.round(x * files.length) + 1} of ${files.length}`); });
@@ -1477,7 +1471,7 @@ app.cameraMatch = {
       const gain = Math.round((1 - r.err[1] / r.err[0]) * 100);
       app.toast(`Learned from ${r.photos} photo${r.photos === 1 ? '' : 's'}${gain > 0 ? `: ${gain}% closer to the camera’s JPEGs` : ': Rembrandt already matches this camera closely'}`);
     } finally {
-      if (app._borrowed) { app._borrowed = false; const e = app.images[app.cur]; if (engineDirty && e && app.img) await applySource(e); engineDirty = false; }
+      await restoreEngine();
       this.busy = false; app.refreshPanel(); app.requestRender();
     }
   },
@@ -2353,29 +2347,14 @@ function queueConsistent(ids, heroId) {
 // Puts photo `e` on the engine (RAWs developed at half size) and returns a renderer for its settings.
 const MATCH_PX = 256;
 async function matchRenderer(e) {
-  const file = await originalFile(e).catch(() => null);
-  if (!file) return null;
-  let src, sample, aspect, camKey = null, bitmap = null;
-  if (e.raw) {
-    const lin = await decodeRawLinear(file, { quality: prefs.rawQuality, half: 1, background: true });
-    src = { kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain };
-    sample = { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h };
-    aspect = lin.w / lin.h; camKey = cameraKey(lin.meta || e.meta);
-  } else {
-    bitmap = (await decodeFile(file)).bitmap;
-    src = { kind: 'display', bitmap }; sample = sampleData(bitmap); aspect = bitmap.width / bitmap.height;
-  }
-  engineDirty = true;
-  await app.engine.setImage(src, computeStats(sample));
-  app.engine.camKey = camKey;
-  app.engine.setLensProfile(e.lensProfile || null);
+  const s = await developer.open(e, { rawOpts: { half: 1, background: true } });
   return {
     render: async (p) => {
       const { crop } = p.geometry, ar = crop.w / crop.h;
       const w = Math.max(1, Math.round(ar >= 1 ? MATCH_PX : MATCH_PX * ar)), h = Math.max(1, Math.round(ar >= 1 ? MATCH_PX / ar : MATCH_PX));
-      return { data: app.engine.readPixels(p, w, h, { ...outputMatsFor(p, aspect, w, h), scale: h / crop.h, cropTest: true }), w, h };
+      return { data: await s.render(p, w, h), w, h };
     },
-    close: () => bitmap?.close?.(),
+    close: s.close,
   };
 }
 async function runConsistent(ids, heroId, job) {
@@ -2383,10 +2362,9 @@ async function runConsistent(ids, heroId, job) {
   if (!hero || !list.length) return;
   const found = new Map();
   let partly = 0;
-  app._borrowed = true;   // the viewer holds still while the engine shows other photos
   try {
     job.setProgress(0, `Measuring “${hero.name}”`);
-    const hr = await matchRenderer(hero);
+    const hr = await matchRenderer(hero).catch(() => null);
     if (!hr) throw new Error(`The original of “${hero.name}” isn’t available`);
     const hp = await hr.render(editOf(hero)), target = measureLook(hp.data, hp.w, hp.h);
     hr.close();
@@ -2402,7 +2380,6 @@ async function runConsistent(ids, heroId, job) {
       } finally { r.close(); }
     }
   } finally {
-    app._borrowed = false;
     await restoreEngine();
   }
   if (!found.size) { app.toast('Nothing to match: the originals aren’t on this device'); return; }
@@ -2785,7 +2762,50 @@ async function loadBackground(p) {
 const SMALL = 360;
 let srCache = null;
 let navSide = null;
-let engineDirty = false;
+// Rendering photos other than the open one, on the editor's engine (src/develop-session.js).
+const developer = createDeveloper({
+  get engine() { return app.engine; },
+  viewer: {
+    // A photo still opening has no pixels yet; opening it points the engine at it anyway.
+    photo: () => { const cur = app.images[app.cur]; return cur && app.img && (cur.linear || cur.bitmap) ? cur : null; },
+    show: async (e) => { await applySource(e); app.requestRender(); },
+  },
+  async decode(e, { file, bitmap, aspect, rawOpts } = {}) {
+    if (bitmap) return { src: { kind: 'display', bitmap }, sample: sampleData(bitmap), aspect: aspect || bitmap.width / bitmap.height, camKey: null, meta: e.meta };
+    const f = file || await originalFile(e).catch(() => null);
+    if (!f) throw new Error(`The original of “${e.name}” isn’t available`);
+    let lin = null, bmp = null;
+    if (rawOpts && e.raw) lin = await decodeRawLinear(f, { quality: prefs.rawQuality, ...rawOpts });
+    else {
+      const d = await decodeFile(f);
+      bmp = d.bitmap; lin = d.linear || null;
+      if (d.raw && !lin) { try { lin = await decodeRawLinear(f, { quality: prefs.rawQuality }); } catch { lin = null; } }
+    }
+    const sample = lin ? (lin.preview ? { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h } : null) : sampleData(bmp);
+    return {
+      src: lin ? { kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain } : { kind: 'display', bitmap: bmp },
+      sample, aspect: lin ? lin.w / lin.h : bmp.width / bmp.height,
+      camKey: lin ? cameraKey(lin.meta || e.meta) : null, meta: lin?.meta || e.meta, bitmap: bmp, linear: lin, file: f,
+    };
+  },
+  stats: computeStats,
+  // Built-in lens corrections from the RAW, else Lensfun once the lens is known.
+  async lens(e, d) {
+    if (!d.linear) return e.lensProfile || null;
+    if (e.lensProfile === undefined) e.lensProfile = await readLensProfile(d.file).catch(() => null);
+    if (!e.lensProfile && d.meta?.lens) e.lensProfile = await lensfunProfile(d.meta).catch(() => null);
+    return e.lensProfile;
+  },
+  async prepare(work, params) {
+    const d = work.decoded;
+    if (!work.tmp) { work.tmp = { bitmap: d.bitmap, linear: d.linear, sample: d.sample, ai: work.photo.ai }; ai.bind(app.engine, work.tmp); }
+    await ai.ensure(work.tmp, params);
+    work.photo.ai = work.tmp.ai;
+    if (needsFaces(params)) params.warp.faces = (work.faces ??= (await detectFaces(work.tmp).catch(() => [])).map(faceShape));
+    await loadBackground(params);
+  },
+  mats: outputMatsFor,
+});
 
 // The engine renders effective settings (switched-off groups use their defaults).
 let canvasBg = [0.08, 0.08, 0.09];
@@ -2820,7 +2840,7 @@ class AppEngine extends Engine {
     await loadLook(this, p);
     // Larger than the on-screen level: needs the full-size develop of the open photo.
     const e = app.images[app.cur];
-    if (!app._borrowed && e?.linear?.half && outH > this.levelSize('preview').h * cropH) await fullDevelop(e);
+    if (!developer.borrowed && e?.linear?.half && outH > this.levelSize('preview').h * cropH) await fullDevelop(e);
     return super.exportPixels(withCam(this, effectiveParams(p)), cropW, cropH, outH, ...rest);
   }
 }
@@ -2847,35 +2867,20 @@ async function renderPhotoForExport(id, opts) {
   const base = e.name.replace(/\.[^.]+$/, '');
   const cur = app.images[app.cur];
   if (e === cur && app.img) {
-    if (engineDirty) { await applySource(cur); engineDirty = false; }
+    await restoreEngine();
     await ai.ensure(cur, app.params);
     const { blob } = await renderExport(app, { ...opts, meta: e.meta, original: e.name });
     return { blob, base };
   }
   const file = await originalFile(e);
   if (!file) return null;
-  const d = await decodeFile(file);
-  let lin = d.linear || null;
-  if (d.raw && !lin) { try { lin = await decodeRawLinear(file, { quality: prefs.rawQuality }); } catch { lin = null; } }
-  const sample = lin ? { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h } : sampleData(d.bitmap);
-  const w = lin ? lin.w : d.bitmap.width, h = lin ? lin.h : d.bitmap.height;
-  const aspect = w / h;
-  const params = hydrate(e.params, aspect);
-  engineDirty = true;
-  await app.engine.setImage(lin ? { kind: 'linear', data: lin.data, w, h, gain: lin.gain } : { kind: 'display', bitmap: d.bitmap }, computeStats(sample));
-  app.engine.camKey = lin ? cameraKey(lin.meta || e.meta) : null;
-  if (d.raw && e.lensProfile === undefined) e.lensProfile = await readLensProfile(file);
-  if (d.raw && !e.lensProfile && lin?.meta?.lens) e.lensProfile = await lensfunProfile(lin.meta).catch(() => null);
-  app.engine.setLensProfile(e.lensProfile);
-  const tmp = { bitmap: d.bitmap, linear: lin, sample, ai: e.ai };
-  ai.bind(app.engine, tmp);
-  await ai.ensure(tmp, params);
-  if (needsFaces(params)) params.warp.faces = (await detectFaces(tmp).catch(() => [])).map(faceShape);
-  e.ai = tmp.ai;
-  await loadBackground(params);
-  const { blob } = await renderExport(app, { ...opts, meta: e.meta || lin?.meta }, params, (p, ww, hh) => outputMatsFor(p, aspect, ww, hh));
-  d.bitmap?.close?.();
-  return { blob, base };
+  const s = await developer.open(e, { file });
+  try {
+    const params = hydrate(e.params, s.aspect);
+    await s.prepare(params);
+    const { blob } = await renderExport(app, { ...opts, meta: e.meta || s.decoded.linear?.meta }, params, (p, ww, hh) => outputMatsFor(p, s.aspect, ww, hh));
+    return { blob, base };
+  } finally { s.close(); }
 }
 
 function sharePhotos(ids, title) {
@@ -2885,20 +2890,12 @@ function sharePhotos(ids, title) {
     exportPhotos,
     signIn: () => setMode('account', 'cloud'),
   });
-  $('shareDialog').addEventListener('close', async () => {
-    const cur = app.images[app.cur];
-    if (engineDirty && cur && app.img) { await applySource(cur); app.requestRender(); }
-    engineDirty = false;
-  }, { once: true });
+  $('shareDialog').addEventListener('close', restoreEngine, { once: true });
 }
 
 function exportPhotos(ids) {
   openExport(app, ids, renderPhotoForExport);
-  $('exportDialog').addEventListener('close', async () => {
-    const cur = app.images[app.cur];
-    if (engineDirty && cur && app.img) { await applySource(cur); app.requestRender(); }
-    engineDirty = false;
-  }, { once: true });
+  $('exportDialog').addEventListener('close', restoreEngine, { once: true });
 }
 
 // ================================================================== pointer & wheel
