@@ -29,6 +29,7 @@ import * as adobe from './adobe.js';
 import { openExternal } from './account-online.js';
 import { startUpdateChecks, updateState } from './update-check.js';
 import { defaultParams, withSettings, developSettings, effectiveParams } from './params.js';
+import { hydrate, createEditSession } from './edit.js';
 import * as catalog from './catalog.js';
 import { buildLibrary } from './library.js';
 import { ring, fmtBytes } from './ring.js';
@@ -89,24 +90,6 @@ const $ = (id) => document.getElementById(id);
 const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
-class History {
-  constructor(limit = 250) { this.stack = []; this.i = -1; this.limit = limit; }
-  reset(state) { this.stack = [JSON.stringify(state)]; this.i = 0; }
-  push(state) {
-    const s = JSON.stringify(state);
-    if (s === this.stack[this.i]) return false;
-    this.stack.length = this.i + 1;
-    this.stack.push(s);
-    if (this.stack.length > this.limit) this.stack.shift();
-    this.i = this.stack.length - 1;
-    return true;
-  }
-  undo() { return this.i > 0 ? JSON.parse(this.stack[--this.i]) : null; }
-  redo() { return this.i < this.stack.length - 1 ? JSON.parse(this.stack[++this.i]) : null; }
-  get canUndo() { return this.i > 0; }
-  get canRedo() { return this.i < this.stack.length - 1; }
-}
-
 const viewer = $('viewer');
 const canvas = $('gl');
 const overlay = $('overlay');
@@ -147,14 +130,16 @@ const app = {
   images: [],
   cur: -1,
   img: null,
-  params: null,
+  // The open photo's edit, and its Undo history (src/edit.js).
+  get params() { return edits.params; },
+  set params(p) { edits.params = p; },
+  get history() { return edits.history; },
   preview: null,
   hist: null,
   engine: null,
   panel: null,
   clipboard: null,
   m: null,
-  history: new History(),
   state: {
     tool: 'edit', before: false, compare: 'off', splitX: 0.5, clip: false, showOverlay: true, sliding: false,
     activeMaskId: null, activeComp: 0, pick: null,
@@ -167,13 +152,9 @@ const app = {
   // The camera's built-in lens correction for the open photo (src/lens.js), or null.
   lensProfile() { return this.images[this.cur]?.lensProfile || null; },
 
-  commit() {
-    if (!this.params) return;
-    if (this.history.push(this.params)) {
-      this.persist();
-      this.updateUndo();
-    }
-  },
+  commit() { edits.commit(); },
+  // Replaces the whole edit; see replace() in src/edit.js for the options.
+  replaceEdit(p, opts) { edits.replace(p, opts); },
 
   // Snapshots: named versions of the open photo's edit, kept with the photo ({ id, name, params, at }).
   // Going to one is an ordinary edit, so Undo goes back.
@@ -190,10 +171,7 @@ const app = {
   applySnapshot(id) {
     const s = this.snapshots().find((x) => x.id === id);
     if (!s || !this.img) return;
-    this.params = deepMerge(defaultParams(this.img.aspect), clone(s.params));
-    this.commit();
-    this.rebuildPanel();
-    this.requestRender();
+    edits.replace(hydrate(s.params, this.img.aspect));
   },
   updateSnapshot(id, patch) {
     const e = this.images[this.cur];
@@ -202,20 +180,8 @@ const app = {
     catalog.updatePhoto(e.id, { snapshots: e.snapshots });
   },
 
-  restore(p) {
-    if (!p) return;
-    this.params = p;
-    if (!p.masks.some((m) => m.id === this.state.activeMaskId)) {
-      this.state.activeMaskId = p.masks[p.masks.length - 1]?.id || null;
-      this.state.activeComp = 0;
-    }
-    this.persist();
-    this.updateUndo();
-    this.rebuildPanel();
-    this.requestRender();
-  },
-  undo() { const p = this.history.undo(); if (p) { this.restore(p); this.toast('Undo'); } },
-  redo() { const p = this.history.redo(); if (p) { this.restore(p); this.toast('Redo'); } },
+  undo() { if (edits.undo()) this.toast('Undo'); },
+  redo() { if (edits.redo()) this.toast('Redo'); },
 
   updateUndo() {
     $('btnUndo').disabled = !this.history.canUndo;
@@ -237,11 +203,7 @@ const app = {
     this.requestRender();
   },
   applySettings(s, name) {
-    const was = this.params;
-    this.params = withSettings(this.params, s, this.img.aspect);
-    this.developFX?.play({ params: was, hold: new Promise((r) => setTimeout(r, 120)), minHold: 120 });
-    this.commit();
-    this.requestRender();
+    edits.replace(withSettings(this.params, s, this.img.aspect), { panel: 'refresh', animate: true });
     if (name) this.toast(`Applied “${name}”`);
   },
   presetLook: (p) => presetLook(p),
@@ -258,10 +220,7 @@ const app = {
   },
   resetAll() {
     if (!this.img) return;
-    this.params = defaultParams(this.img.aspect);
-    this.state.activeMaskId = null;
-    this.commit();
-    this.rebuildPanel();
+    edits.replace(defaultParams(this.img.aspect));
     this.fitView();
     this.toast('All edits reset');
   },
@@ -742,6 +701,17 @@ const app = {
   })(),
 };
 
+const edits = createEditSession({
+  state: app.state,
+  persist: () => app.persist(),
+  updateUndo: () => app.updateUndo(),
+  rebuildPanel: () => app.rebuildPanel(),
+  refreshPanel: () => app.refreshPanel(),
+  aiEnsure: () => app.aiEnsure(),
+  render: () => app.requestRender(),
+  animate: (was) => app.developFX?.play({ params: was, hold: new Promise((r) => setTimeout(r, 120)), minHold: 120 }),
+});
+
 function outputMatsFor(p, aspect, w, h) {
   const g = p.geometry;
   const toCropUV = A.scale(1 / w, 1 / h);
@@ -852,11 +822,7 @@ async function mergeRemote(r) {
   await catalog.updatePhoto(e.id, patch);
   if (r.thumb && r.thumb !== e.cloudThumb) { e.cloudThumb = r.thumb; const b = await (await fetch(r.thumb)).blob(); thumbURL(e, b); catalog.putThumb(e.id, b); }
   if (app.images[app.cur] === e && app.img && r.params && !app.state.sliding) {
-    app.params = deepMerge(defaultParams(app.img.aspect), r.params);
-    app.history.reset(app.params);
-    app.updateUndo();
-    app.rebuildPanel();
-    app.requestRender();
+    edits.replace(hydrate(r.params, app.img.aspect), { history: 'reset' });
     app.toast('Updated from your other device');
   }
 }
@@ -1268,7 +1234,7 @@ async function applyCatalog(cat) {
     if (al) await albums.addToAlbum(al.id, keys); else await albums.createAlbum(name, keys);
   }
   const cur = app.images[app.cur];
-  if (cur && app.img && cur.params) { app.params = deepMerge(defaultParams(app.img.aspect), cur.params); app.history.reset(app.params); app.rebuildPanel(); app.requestRender(); }
+  if (cur && app.img && cur.params) edits.replace(hydrate(cur.params, app.img.aspect), { history: 'reset' });
   refreshLibrary();
   renderStrip();
   return n;
@@ -1336,10 +1302,7 @@ async function pullSidecar(e, sc) {
       applyImported(e, st);
       Object.assign(patch, { params: e.params, edited: e.edited, rating: e.rating, flag: e.flag, xmpHash: hashText(text) });
       if (app.images[app.cur] === e && app.img && st.params) {
-        app.params = deepMerge(defaultParams(app.img.aspect), e.params);
-        app.history.reset(app.params);
-        app.rebuildPanel();
-        app.requestRender();
+        edits.replace(hydrate(e.params, app.img.aspect), { history: 'reset' });
         app.toast('Edits updated from the folder');
       }
     }
@@ -1357,7 +1320,7 @@ function queueSidecar(e) {
   sidecarTimers.set(e.id, setTimeout(async () => {
     sidecarTimers.delete(e.id);
     const aspect = e.w && e.h ? e.w / e.h : 1.5;
-    const p = e.params ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
+    const p = hydrate(e.params, aspect);
     const text = buildXmp(p, { aspect, raw: e.raw, rating: e.rating, flag: e.flag, label: e.label, keywords: e.keywords });
     const t = await folders.writeSidecar(e.src, sidecarNames(e.name, e.raw)[0], text);
     if (t) { e.xmpHash = hashText(text); e.xmpSeen = t; catalog.updatePhoto(e.id, { xmpHash: e.xmpHash, xmpSeen: t }); }
@@ -1923,13 +1886,8 @@ async function select(i) {
   const w = e.linear ? e.linear.w : e.bitmap.width, h = e.linear ? e.linear.h : e.bitmap.height;
   const aspect = w / h;
   app.img = null;
-  const params = e.params && e.params.v === 1 ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
-  app.params = params;
   app.preview = null;
-  app.state.activeMaskId = params.masks[params.masks.length - 1]?.id || null;
-  app.state.activeComp = 0;
-  app.history.reset(params);
-  app.updateUndo();
+  edits.open(hydrate(e.params, aspect));
   app.img = { name: e.name, aspect, kind: e.kind, raw: e.raw };
   track('photo_open', e.raw ? 'raw' : (e.kind || 'other'));
   await applySource(e);
@@ -1990,7 +1948,7 @@ function detachPhotos(ids) {
   if (cur && set.has(cur.id)) {
     app.cur = -1;
     app.img = null;
-    app.params = null;
+    edits.open(null);
     document.body.classList.remove('has-image');
     $('fileTitle').textContent = '';
     $('info').textContent = '';
@@ -2147,7 +2105,7 @@ const photoAspect = (e) => (app.images[app.cur] === e && app.img ? app.img.aspec
 // A photo's full edit (the live one for the photo open in the editor).
 function editOf(e) {
   if (app.images[app.cur] === e && app.params) return app.params;
-  return e.params && e.params.v === 1 ? deepMerge(defaultParams(photoAspect(e)), e.params) : defaultParams(photoAspect(e));
+  return hydrate(e.params, photoAspect(e));
 }
 
 async function copyEditsFrom(id, choose = false) {
@@ -2167,7 +2125,7 @@ function changeEdits(ids, fn, message) {
   const cur = app.images[app.cur];
   const before = list.map((e) => [e, clone(editOf(e))]);
   const apply = (e, p) => {
-    if (e === cur && app.img) { app.params = p; app.commit(); app.rebuildPanel(); app.requestRender(); }
+    if (e === cur && app.img) edits.replace(p);
     else { touch(e, { params: p, edited: true }); queueSidecar(e); }
   };
   for (const e of list) apply(e, fn(editOf(e), photoAspect(e), e));
@@ -2902,7 +2860,7 @@ async function renderPhotoForExport(id, opts) {
   const sample = lin ? { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h } : sampleData(d.bitmap);
   const w = lin ? lin.w : d.bitmap.width, h = lin ? lin.h : d.bitmap.height;
   const aspect = w / h;
-  const params = e.params && e.params.v === 1 ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
+  const params = hydrate(e.params, aspect);
   engineDirty = true;
   await app.engine.setImage(lin ? { kind: 'linear', data: lin.data, w, h, gain: lin.gain } : { kind: 'display', bitmap: d.bitmap }, computeStats(sample));
   app.engine.camKey = lin ? cameraKey(lin.meta || e.meta) : null;
@@ -3434,7 +3392,7 @@ window.addEventListener('keydown', (e) => {
   if (LAB[k]) { setLabel(current(), LAB[k]); e.preventDefault(); return; }
   if (lr && t !== 'crop' && !e.shiftKey) {
     const did = { p: () => setFlag(current(), 1), x: () => setFlag(current(), -1), u: () => setFlag(current(), 0),
-      v: () => { app.params = { ...app.params, bw: !app.params.bw }; app.commit(); app.refreshPanel(); app.requestRender(); },
+      v: () => edits.replace({ ...app.params, bw: !app.params.bw }, { panel: 'refresh' }),
       k: () => app.setTool('masks') }[k];
     if (did) { did(); e.preventDefault(); return; }
   }
