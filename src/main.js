@@ -43,6 +43,7 @@ import { features as styleFeatures, predict as predictStyle, nested as nestedSet
 import { buildAccountPage } from './account-page.js';
 import { listOnlineOriginals } from './backend/account-api.js';
 import * as cloud from './cloud.js';
+import { createPhotoStore } from './photo-store.js';
 import * as syncCheck from './sync-check.js';
 import * as sb from './backend/supabase.js';
 import { backendConfigured, CONFIG } from './config.js';
@@ -109,6 +110,8 @@ function tracked(name, fn) {
     } catch (err) { end(); throw err; }
   };
 }
+// Every change to a photo record goes through here: its fields' policy says what syncs (photo-store.js).
+const photos = createPhotoStore({ catalog, cloud, sidecar: queueSidecar });
 const saveSoon = debounce(tracked('save', () => flushSave()), 400);
 function flushSave() {
   saveSoon.cancel();
@@ -116,14 +119,9 @@ function flushSave() {
   pendingSave = null;
   if (!job) return;
   const { e, params } = job;
-  e.params = params;
-  e.edited = true;
-  e.updatedAt = Date.now();
   // Edit like me learns from what the photo looked like before you edited it.
-  const look0 = !e.look0 && e.sample ? (e.look0 = startOfPhoto(e)) : undefined;
-  catalog.updatePhoto(e.id, { params, edited: true, updatedAt: e.updatedAt, ...(look0 && { look0 }) }).catch(() => {});
-  cloud.pushPhoto(e);
-  queueSidecar(e);
+  const look0 = !e.look0 && e.sample ? startOfPhoto(e) : undefined;
+  photos.update(e, { params, edited: true, ...(look0 && { look0 }) }).catch(() => {});
   if (app.images[app.cur] === e) saveThumb();
   else refreshThumbs([e]);
 }
@@ -166,8 +164,7 @@ const app = {
     if (!e || !this.params) return null;
     const list = e.snapshots || [];
     const s = { id: uid(), name: (name || '').trim() || `Snapshot ${list.length + 1}`, params: clone(this.params), at: Date.now() };
-    e.snapshots = [...list, s];
-    catalog.updatePhoto(e.id, { snapshots: e.snapshots });
+    photos.update(e, { snapshots: [...list, s] });
     return s;
   },
   applySnapshot(id) {
@@ -178,8 +175,7 @@ const app = {
   updateSnapshot(id, patch) {
     const e = this.images[this.cur];
     if (!e?.snapshots) return;
-    e.snapshots = patch ? e.snapshots.map((x) => (x.id === id ? { ...x, ...patch } : x)) : e.snapshots.filter((x) => x.id !== id);
-    catalog.updatePhoto(e.id, { snapshots: e.snapshots });
+    photos.update(e, { snapshots: patch ? e.snapshots.map((x) => (x.id === id ? { ...x, ...patch } : x)) : e.snapshots.filter((x) => x.id !== id) });
   },
 
   undo() { if (edits.undo()) this.toast('Undo'); },
@@ -768,14 +764,13 @@ const saveThumb = debounce(tracked('thumbnail', async () => {
   if (!blob) return;
   thumbURL(e, blob);
   catalog.putThumb(e.id, blob);
-  e.thumbAspect = c.width / c.height;
-  catalog.updatePhoto(e.id, { thumbAspect: e.thumbAspect });
+  photos.update(e, { thumbAspect: c.width / c.height });
   if (cloud.cloud.available) {
     const k = 200 / Math.max(c.width, c.height);
     const t = el('canvas', { width: Math.round(c.width * k), height: Math.round(c.height * k) });
     t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
-    e.cloudThumb = t.toDataURL('image/jpeg', 0.72);
-    catalog.updatePhoto(e.id, { cloudThumb: e.cloudThumb });
+    // The thumbnail describes the photo, so it goes with it without moving "updated at".
+    photos.update(e, { cloudThumb: t.toDataURL('image/jpeg', 0.72) });
     cloud.pushPhoto(e, e.cloudThumb);
   }
   refreshLibrary();
@@ -817,9 +812,7 @@ async function mergeRemote(r) {
     return;
   }
   if ((r.updatedAt || 0) <= (e.updatedAt || 0)) return;
-  const patch = { rating: r.rating || 0, flag: r.flag || 0, params: r.params || null, edited: !!r.edited, updatedAt: r.updatedAt };
-  Object.assign(e, patch);
-  await catalog.updatePhoto(e.id, patch);
+  await photos.update(e, { rating: r.rating || 0, flag: r.flag || 0, params: r.params || null, edited: !!r.edited, updatedAt: r.updatedAt }, { from: 'remote' });
   if (r.thumb && r.thumb !== e.cloudThumb) { e.cloudThumb = r.thumb; const b = await (await fetch(r.thumb)).blob(); thumbURL(e, b); catalog.putThumb(e.id, b); }
   if (app.images[app.cur] === e && app.img && r.params && !app.state.sliding) {
     edits.replace(hydrate(r.params, app.img.aspect), { history: 'reset' });
@@ -1034,7 +1027,7 @@ async function importItems(items, opts = {}) {
         if (applyImported(existing, st)) Object.assign(patch, { params: existing.params, edited: true });
         if (st) Object.assign(patch, { rating: existing.rating, flag: existing.flag, label: existing.label || '', keywords: existing.keywords || [] });
       }
-      if (Object.keys(patch).length) touch(existing, patch);
+      if (Object.keys(patch).length) photos.update(existing, patch, { from: 'sidecar' });
       it.lr?.collections.forEach((c) => (collections.get(c) || collections.set(c, []).get(c)).push(existing.key));
       if (it.lr?.copies?.length) copyJobs.push([existing, it.lr.copies, file]);
       first ||= existing;
@@ -1220,8 +1213,7 @@ async function applyCatalog(cat) {
     const aspect = e.w && e.h ? e.w / e.h : 1.5;
     const patch = { rating: p.rating, flag: p.flag, label: p.label || '', keywords: [...new Set([...(e.keywords || []), ...(p.keywords || [])])] };
     if (p.crs) Object.assign(patch, { params: crsToParams(p.crs, aspect), edited: true });
-    touch(e, patch);
-    queueSidecar(e);
+    photos.update(e, patch);
     p.collections.forEach((c) => (cols.get(c) || cols.set(c, []).get(c)).push(e.key));
     n++;
   }
@@ -1258,7 +1250,7 @@ async function syncFolder(f, opts = {}) {
       const sc = scName ? p.sidecars.get(scName.toLowerCase()) : null;
       const e = mine.get(p.rel);
       if (e) {
-        if (e.offline) touch(e, { offline: false });
+        if (e.offline) photos.update(e, { offline: false });
         if (sc && sc.lastModified > (e.xmpSeen || 0)) await pullSidecar(e, sc);
         continue;
       }
@@ -1269,7 +1261,7 @@ async function syncFolder(f, opts = {}) {
         lr: idx?.match(p.name, p.rel, p.size) || null,
       });
     }
-    for (const [rel, e] of mine) if (!seen.has(rel) && !e.offline) { e.offline = true; catalog.updatePhoto(e.id, { offline: true }); }
+    for (const [rel, e] of mine) if (!seen.has(rel) && !e.offline) photos.update(e, { offline: true });
     if (items.length) {
       folders.setBusy(f, true, `Importing ${items.length} photos…`);
       const had = new Set(app.images.map((e) => e.id));
@@ -1289,8 +1281,7 @@ async function syncFolder(f, opts = {}) {
 // A sidecar changed on disk: apply it unless it's the one we wrote.
 async function pullSidecar(e, sc) {
   const text = await folders.readText(e.src.folder, sc.rel);
-  e.xmpSeen = sc.lastModified;
-  if (!text || hashText(text) === e.xmpHash) { catalog.updatePhoto(e.id, { xmpSeen: e.xmpSeen }); return; }
+  if (!text || hashText(text) === e.xmpHash) { photos.update(e, { xmpSeen: sc.lastModified }); return; }
   const patch = { xmpSeen: sc.lastModified };
   {
     const st = readXmpSettings(text, e.w && e.h ? e.w / e.h : 1.5);
@@ -1303,7 +1294,7 @@ async function pullSidecar(e, sc) {
       }
     }
   }
-  touch(e, patch);
+  photos.update(e, patch, { from: 'sidecar' });
 }
 
 // Writes the photo's edits next to it (debounced per photo).
@@ -1319,7 +1310,7 @@ function queueSidecar(e) {
     const p = hydrate(e.params, aspect);
     const text = buildXmp(p, { aspect, raw: e.raw, rating: e.rating, flag: e.flag, label: e.label, keywords: e.keywords });
     const t = await folders.writeSidecar(e.src, sidecarNames(e.name, e.raw)[0], text);
-    if (t) { e.xmpHash = hashText(text); e.xmpSeen = t; catalog.updatePhoto(e.id, { xmpHash: e.xmpHash, xmpSeen: t }); }
+    if (t) photos.update(e, { xmpHash: hashText(text), xmpSeen: t });
   }, 1500));
 }
 
@@ -1609,7 +1600,7 @@ async function applySourceNow(e) {
   // Photos imported before EXIF was read: pick up their camera details and date taken now.
   if (!e.raw && !e.meta && e.file && !e.exifTried) {
     e.exifTried = true;
-    readExif(e.file).then((m) => { if (m) touch(e, { meta: m }); }).catch(() => {});
+    readExif(e.file).then((m) => { if (m) photos.update(e, { meta: m }); }).catch(() => {});
   }
   // No built-in correction: look the lens up in Lensfun once its name is known (after the RAW decode).
   if (e.raw && e.meta?.lens && !e.lensProfile && !e.lensfunTried) {
@@ -1681,8 +1672,8 @@ function developRaw(e, { now = false } = {}) {
       // Developed before: a half-size request may have brought the stored full-size develop.
       const small = half && lin.half;
       perf.mark(small ? 'develop-half' : 'develop-full', { ms: lin.meta?.decodeMs, native: !!lin.meta?.native, w: lin.w, h: lin.h, ...lin.meta?.timing });
-      e.meta = lin.meta;
-      if (!small) catalog.updatePhoto(e.id, { meta: lin.meta, w: lin.w, h: lin.h });
+      if (small) e.meta = lin.meta;
+      else photos.update(e, { meta: lin.meta, w: lin.w, h: lin.h });
       if (app.images[app.cur] !== e) { done(); return; }
       // A full develop that finished first (the photo was reopened meanwhile) wins over a half one.
       if (half && e.linear && !e.linear.half) return;
@@ -1751,8 +1742,7 @@ function prefetchNeighbours() {
         const stored = await developAhead(f, prefs.rawQuality).finally(endPrefetch);
         if (stored !== null) {
           perf.mark('prefetched', { ms: Math.round(performance.now() - t0), native: true, stored });
-          n.ahead = aheadVersion();
-          catalog.updatePhoto(n.id, { ahead: n.ahead }).catch(() => {});
+          photos.update(n, { ahead: aheadVersion() }).catch(() => {});
           continue;
         }
         const lin = await decodeRawLinear(await readable(f), { quality: prefs.rawQuality, half: 1, background: true });
@@ -1785,7 +1775,7 @@ function developAheadLater(list, { restart = false } = {}) {
     ahead.queued.add(e.id);
     ahead.queue.push(e);
     n++;
-    if (e.ahead !== 'queued') { e.ahead = 'queued'; catalog.updatePhoto(e.id, { ahead: 'queued' }).catch(() => {}); }
+    if (e.ahead !== 'queued') photos.update(e, { ahead: 'queued' }).catch(() => {});
   }
   runAhead();
 }
@@ -1807,8 +1797,7 @@ async function runAhead() {
       const ok = await developAhead(f, prefs.rawQuality).finally(endAhead);
       if (ok === null) { ahead.queue = []; ahead.queued.clear(); break; }   // no native side here
       perf.mark('ahead', { ms: Math.round(performance.now() - t0), ok });
-      e.ahead = aheadVersion();
-      catalog.updatePhoto(e.id, { ahead: e.ahead }).catch(() => {});
+      photos.update(e, { ahead: aheadVersion() }).catch(() => {});
     }
   } finally { ahead.running = false; }
 }
@@ -1867,8 +1856,7 @@ async function select(i) {
     } catch (err) {
       console.error(err);
       if (err?.name === 'NotReadableError') {
-        e.offline = true;
-        catalog.updatePhoto(e.id, { offline: true }).catch(() => {});
+        photos.update(e, { offline: true }).catch(() => {});
         refreshLibrary();
         app.toast(`This browser lost its copy of ${e.name} — import it again to edit`);
       } else app.toast(`Couldn't open ${e.name}: ${reason(err)}`);
@@ -2053,18 +2041,13 @@ async function removePhotos(ids, opts) {
   await finalizeDelete(detachPhotos(ids).map(([e]) => e), opts);
 }
 
-function touch(e, patch) {
-  Object.assign(e, patch, { updatedAt: Date.now() });
-  catalog.updatePhoto(e.id, { ...patch, updatedAt: e.updatedAt });
-  cloud.pushPhoto(e);
-}
 function setRating(ids, rating) {
-  for (const e of byIds(ids)) { touch(e, { rating }); queueSidecar(e); }
+  for (const e of byIds(ids)) photos.update(e, { rating });
   refreshLibrary();
   renderStrip();
 }
 function setFlag(ids, flag) {
-  for (const e of byIds(ids)) { touch(e, { flag }); queueSidecar(e); }
+  for (const e of byIds(ids)) photos.update(e, { flag });
   refreshLibrary();
   renderStrip();
 }
@@ -2072,7 +2055,7 @@ function setFlag(ids, flag) {
 function setLabel(ids, label) {
   const list = byIds(ids);
   const clear = label && list.every((e) => e.label === label);
-  for (const e of list) { touch(e, { label: clear ? '' : label }); queueSidecar(e); }
+  for (const e of list) photos.update(e, { label: clear ? '' : label });
   refreshLibrary();
   renderStrip();
 }
@@ -2086,8 +2069,7 @@ function editKeywords(ids) {
   const next = [...new Set(text.split(',').map((k) => k.trim()).filter(Boolean))];
   for (const e of list) {
     const keep = (e.keywords || []).filter((k) => !common.includes(k));
-    touch(e, { keywords: [...new Set([...keep, ...next])] });
-    queueSidecar(e);
+    photos.update(e, { keywords: [...new Set([...keep, ...next])] });
   }
   refreshLibrary();
 }
@@ -2119,7 +2101,7 @@ function changeEdits(ids, fn, message) {
   const before = list.map((e) => [e, clone(editOf(e))]);
   const apply = (e, p) => {
     if (e === cur && app.img) edits.replace(p);
-    else { touch(e, { params: p, edited: true }); queueSidecar(e); }
+    else photos.update(e, { params: p, edited: true });
   };
   for (const e of list) apply(e, fn(editOf(e), photoAspect(e), e));
   refreshLibrary();
@@ -2275,7 +2257,7 @@ async function editLikeMe(ids) {
     if (e.look0 || filled >= 60) continue;
     await whenQuiet();
     const start = await startFromFile(e).catch(() => null);
-    if (start) { touch(e, { look0: start }); filled++; }
+    if (start) { photos.update(e, { look0: start }); filled++; }
   }
   const examples = edited.filter((e) => e.look0).map((e) => ({ start: e.look0, params: editOf(e) }));
   if (examples.length < MIN_EXAMPLES) {
@@ -2320,8 +2302,7 @@ async function runSmartIndex(job) {
       if (!blob) continue;
       const bm = await createImageBitmap(blob).catch(() => null);
       if (!bm) continue;
-      try { e.clip = clip.pack(await clip.imageEmbedding(bm)); } finally { bm.close(); }
-      catalog.updatePhoto(e.id, { clip: e.clip });
+      try { photos.update(e, { clip: clip.pack(await clip.imageEmbedding(bm)) }); } finally { bm.close(); }
     }
     smartSay(`Ready · ${app.images.filter((e) => e.clip).length} photos`);
   } catch (err) { smartSay(`Couldn’t set up Smart search: ${err.message}`); throw err; } finally { smartQueued = false; }
@@ -2465,7 +2446,7 @@ async function denoisePhoto(id, strength, job) {
   const out = new File([dng], `${base}-Denoise.dng`, { type: 'image/x-adobe-dng', lastModified: e.lastModified || Date.now() });
   const [made] = (await importItems([{ file: out }], { open: false })) || [];
   // The open photo's edit may not be saved yet: it counts too.
-  if (made && (e.edited || app.images[app.cur] === e)) touch(made, { params: clone(editOf(e)), edited: true, rating: e.rating, flag: e.flag });
+  if (made && (e.edited || app.images[app.cur] === e)) photos.update(made, { params: clone(editOf(e)), edited: true, rating: e.rating, flag: e.flag });
   if (made) { { job.open = () => openInEditor(made.id); job.resultId = made.id; } refreshThumbs([made]); }
   app.toast(`Denoised copy of “${e.name}” is ready`, made ? { action: { label: 'Open', onClick: () => openInEditor(made.id) } } : {});
   return { w: frame.w, h: frame.h };
@@ -2516,7 +2497,7 @@ async function importBeside(e, r, { model, suffix, adjust = () => {} }) {
   if (made && (e.edited || app.images[app.cur] === e)) {
     const p = withSettings(defaultParams(r.w / r.h), developSettings(editOf(e)), r.w / r.h);
     adjust(p);
-    touch(made, { params: p, edited: true, rating: e.rating, flag: e.flag });
+    photos.update(made, { params: p, edited: true, rating: e.rating, flag: e.flag });
   }
   if (made) refreshThumbs([made]);
   return made;
@@ -3218,8 +3199,7 @@ async function freeDeviceSpace() {
     if (!(have.has(e.key) || e.linked) || e === app.images[app.cur] || e.offline) continue;
     await catalog.deleteFile(e.id);
     e.file = null;
-    e.offline = true;
-    await catalog.updatePhoto(e.id, { offline: true, stored: false });
+    await photos.update(e, { offline: true, stored: false });
     n++;
   }
   refreshLibrary();
@@ -3240,8 +3220,7 @@ const accountHooks = {
     for (const b of data.photos) {
       const e = app.images.find((x) => x.key === b.key);
       if (!e) continue;
-      Object.assign(e, { rating: b.rating || 0, flag: b.flag || 0, params: b.params || null, edited: !!b.params });
-      await catalog.updatePhoto(e.id, { rating: e.rating, flag: e.flag, params: e.params, edited: e.edited });
+      await photos.update(e, { rating: b.rating || 0, flag: b.flag || 0, params: b.params || null, edited: !!b.params }, { from: 'remote' });
       n++;
     }
     const cur = app.images[app.cur];
