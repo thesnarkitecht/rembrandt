@@ -12,9 +12,9 @@ import { describe } from './recipe.js';
 const STEP_NAMES = {
   optics: 'Lens corrections', retouch: 'Spot removal', light: 'Light', color: 'Colour', effects: 'Effects', curve: 'Tone curve',
   mixer: 'Colour mixer', grading: 'Colour grading', detail: 'Detail', refocus: 'AI Refocus', lens: 'Lens blur', background: 'Background',
-  enhance: 'Enhance', relight: 'Relight', sky: 'Sky', atmos: 'Atmosphere', rays: 'Light rays', skin: 'Skin', motion: 'Motion', masks: 'Masks',
+  enhance: 'Enhance', relight: 'Relight', studio: 'Studio light', sky: 'Sky', atmos: 'Atmosphere', rays: 'Light rays', skin: 'Skin', motion: 'Motion', masks: 'Masks',
 };
-const ORDER = ['optics', 'retouch', 'light', 'color', 'effects', 'curve', 'mixer', 'grading', 'detail', 'refocus', 'enhance', 'relight', 'sky', 'atmos', 'rays', 'skin', 'motion', 'lens', 'background', 'masks'];
+const ORDER = ['optics', 'retouch', 'light', 'color', 'effects', 'curve', 'mixer', 'grading', 'detail', 'refocus', 'enhance', 'relight', 'studio', 'sky', 'atmos', 'rays', 'skin', 'motion', 'lens', 'background', 'masks'];
 
 const get = (o, path) => path.split('.').reduce((x, k) => x?.[k], o);
 function put(o, path, v) {
