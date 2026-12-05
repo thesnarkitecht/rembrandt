@@ -30,14 +30,7 @@ fn path(app: &tauri::AppHandle, hash: &str, quality: i32, half: bool, long: usiz
     dir(app).map(|d| d.join(format!("{hash}-{}-q{quality}-{size}-{long}.lrn", env!("CARGO_PKG_VERSION"))))
 }
 
-/// The header of a reply: [w, h, preview w, preview h, meta length].
-fn header(b: &[u8]) -> Option<[usize; 5]> {
-    if b.len() < 24 || &b[0..4] != b"LRN1" {
-        return None;
-    }
-    let n = |i: usize| u32::from_le_bytes(b[4 + i * 4..8 + i * 4].try_into().unwrap()) as usize;
-    Some([n(0), n(1), n(2), n(3), n(4)])
-}
+use crate::wire::raw_header as header;
 
 /// A stored develop: the open file and its length, if there is one (with a preview when `preview`).
 pub fn find(app: &tauri::AppHandle, hash: &str, quality: i32, half: bool, long: usize, preview: bool) -> Option<(fs::File, u64)> {

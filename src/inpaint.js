@@ -11,7 +11,7 @@
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
 import * as catalog from './catalog.js';
 import { assertAi } from './workspace.js';
-import { nativeInpaint, nativeInpaintWarm } from './loader.js';
+import { nativeInpaint, nativeInpaintWarm } from './pixel-channel.js';
 
 let session = null;
 async function model() {

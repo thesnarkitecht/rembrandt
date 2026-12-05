@@ -19,6 +19,8 @@ mod tether;
 mod pixels;
 #[cfg(desktop)]
 mod raw;
+#[cfg(desktop)]
+mod wire;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 

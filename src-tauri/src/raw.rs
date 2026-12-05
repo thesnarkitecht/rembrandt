@@ -248,9 +248,8 @@ fn preview(src: &[u16], w: usize, h: usize, gain: f64, long: usize) -> (Vec<u8>,
     (out, pw, ph)
 }
 
-/// Decodes a RAW file. The reply, little-endian, every part starting on a 4-byte boundary:
-/// "LRN1", output width, height, preview width, height (u32 each), meta JSON length (u32), the meta
-/// JSON (padded), the preview (RGBA, 8-bit), then the image (RGBA half floats, linear, no gain).
+/// Decodes a RAW file. The reply (see wire::raw_reply): the size, the meta JSON, the preview (RGBA,
+/// 8-bit), then the image (RGBA half floats, linear, no gain).
 /// `long` > 0 box-averages the image to about that long edge (analysis only).
 pub fn decode(bytes: &[u8], quality: i32, half: bool, want_preview: bool, long: usize) -> Result<Vec<u8>, String> {
     let c = color();
@@ -278,16 +277,9 @@ pub fn decode(bytes: &[u8], quality: i32, half: bool, want_preview: bool, long: 
     let timing = format!(",\"timing\":{{\"libraw\":{t_libraw},\"preview\":{t_preview},\"convert\":CONVERT}}}}");
     meta.pop();   // the closing brace
     meta.extend_from_slice(timing.as_bytes());
-    let pad = |n: usize| (4 - n % 4) % 4;
-    let head = 24 + meta.len() + pad(meta.len());
-    let mut out = vec![0u8; head + pv.len() + ow * oh * 8];
-    out[0..4].copy_from_slice(b"LRN1");
-    for (i, v) in [ow, oh, pw, ph, meta.len()].iter().enumerate() {
-        out[4 + i * 4..8 + i * 4].copy_from_slice(&(*v as u32).to_le_bytes());
-    }
-    out[24..24 + meta.len()].copy_from_slice(&meta);
-    out[head..head + pv.len()].copy_from_slice(&pv);
-    let data = &mut out[head + pv.len()..];
+    let (mut out, at) = crate::wire::raw_reply(ow, oh, pw, ph, &meta, &pv);
+    let head = at - pv.len();
+    let data = &mut out[at..];
     let one = float_to_half(1.0).to_le_bytes();
     rows(data, ow * 8, |y0, band| {
         for (dy, row) in band.chunks_mut(ow * 8).enumerate() {
@@ -328,9 +320,8 @@ pub fn decode(bytes: &[u8], quality: i32, half: bool, want_preview: bool, long: 
 
 /// The camera's embedded JPEG preview, decoded straight to a reduced size: the JPEG decoder's DCT
 /// scaling (1/2, 1/4, 1/8) picks the smallest size whose long edge is still at least `long`, so a
-/// 36 MP preview shown on screen decodes a quarter of the pixels or fewer. The reply: "LRP1", width,
-/// height, EXIF orientation (1, 3, 6 or 8), the full-size preview's width and height (u32 little-endian
-/// each), then RGBA, 8-bit.
+/// 36 MP preview shown on screen decodes a quarter of the pixels or fewer. The reply: see
+/// wire::preview_reply.
 pub fn embedded_preview(bytes: &[u8], long: usize) -> Result<Vec<u8>, String> {
     let (mut p, mut len, mut flip): (*mut c_uchar, usize, c_int) = (std::ptr::null_mut(), 0, 0);
     let r = unsafe { lrn_thumb(bytes.as_ptr(), bytes.len(), &mut p, &mut len, &mut flip) };
@@ -350,11 +341,7 @@ pub fn embedded_preview(bytes: &[u8], long: usize) -> Result<Vec<u8>, String> {
     let info = dec.info().ok_or("unreadable preview")?;
     let (w, h) = (w as usize, h as usize);
     let orientation: u32 = match flip { 3 => 3, 5 => 8, 6 => 6, _ => 1 };
-    let mut out = vec![0u8; 24 + w * h * 4];
-    out[0..4].copy_from_slice(b"LRP1");
-    for (i, v) in [w as u32, h as u32, orientation, w0 as u32, h0 as u32].iter().enumerate() {
-        out[4 + i * 4..8 + i * 4].copy_from_slice(&v.to_le_bytes());
-    }
+    let mut out = crate::wire::preview_reply(w, h, orientation, w0, h0);
     let rgba = &mut out[24..];
     use jpeg_decoder::PixelFormat as F;
     match info.pixel_format {

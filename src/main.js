@@ -17,7 +17,8 @@ import { lensPass, setBackgroundImage, hasBackgroundImage, quality as lensQualit
 import { refocusPass, refocusActive } from './ai/refocus.js';
 import { studioPass, motionPass } from './ai/studio.js';
 import { buildAIPanel } from './ai/panel-ai.js';
-import { decodeFile, decodeRawLinear, developAhead, decodeCameraJpeg, sampleData, thumbnail, ACCEPT, RAW_EXT, readNativeFile } from './loader.js';
+import { decodeFile, decodeCameraJpeg, sampleData, thumbnail, ACCEPT, RAW_EXT } from './loader.js';
+import { decodeRawLinear, developAhead, readNativeFile } from './pixel-channel.js';
 import * as folders from './folders.js';
 import { isPhotoName } from './folders.js';
 import { readXmpSettings, crsToParams, embeddedXmp, sidecarNames, buildXmp } from './xmp.js';

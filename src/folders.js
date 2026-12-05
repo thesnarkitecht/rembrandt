@@ -5,7 +5,8 @@
 // Desktop apps use the native commands in src-tauri; when Rembrandt is served by rembrandt-server,
 // folders are inside the server's photos folder; other browsers use the File System Access API
 // (Chrome, Edge, Opera), and the rest can still import a folder once.
-import { RAW_EXT, readNativeFile } from './loader.js';
+import { RAW_EXT } from './loader.js';
+import { readNativeFile } from './pixel-channel.js';
 import { uid, el } from './util.js';
 import { button } from './ui.js';
 import { icon } from './icons.js';
