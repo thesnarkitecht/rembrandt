@@ -13,11 +13,12 @@ import { localAdjustments } from './local-adjust.js';
 import { ai, detectFaces } from './ai/ai.js';
 import { focusOf, sharpOf, FOCUS_PX, decide as cullDecide } from './cull.js';
 import { openCompare } from './compare-view.js';
-import { lensPass, chain, setBackgroundImage, hasBackgroundImage, quality as lensQuality, lensActive } from './ai/lens.js';
+import { lensPass, setBackgroundImage, hasBackgroundImage, quality as lensQuality, lensActive } from './ai/lens.js';
 import { refocusPass, refocusActive } from './ai/refocus.js';
 import { studioPass, motionPass } from './ai/studio.js';
 import { buildAIPanel } from './ai/panel-ai.js';
-import { decodeFile, decodeRawLinear, developAhead, decodeCameraJpeg, sampleData, thumbnail, ACCEPT, RAW_EXT, readNativeFile } from './loader.js';
+import { decodeFile, decodeCameraJpeg, sampleData, thumbnail, ACCEPT, RAW_EXT } from './loader.js';
+import { decodeRawLinear, developAhead, readNativeFile } from './pixel-channel.js';
 import * as folders from './folders.js';
 import { isPhotoName } from './folders.js';
 import { readXmpSettings, crsToParams, embeddedXmp, sidecarNames, buildXmp } from './xmp.js';
@@ -29,6 +30,8 @@ import * as adobe from './adobe.js';
 import { openExternal } from './account-online.js';
 import { startUpdateChecks, updateState } from './update-check.js';
 import { defaultParams, withSettings, developSettings, effectiveParams } from './params.js';
+import { hydrate, createEditSession } from './edit.js';
+import { createDeveloper } from './develop-session.js';
 import * as catalog from './catalog.js';
 import { buildLibrary } from './library.js';
 import { ring, fmtBytes } from './ring.js';
@@ -40,6 +43,7 @@ import { features as styleFeatures, predict as predictStyle, nested as nestedSet
 import { buildAccountPage } from './account-page.js';
 import { listOnlineOriginals } from './backend/account-api.js';
 import * as cloud from './cloud.js';
+import { createPhotoStore } from './photo-store.js';
 import * as syncCheck from './sync-check.js';
 import * as sb from './backend/supabase.js';
 import { backendConfigured, CONFIG } from './config.js';
@@ -56,7 +60,7 @@ import { LOOKS, lookTable, parseCube } from './looks.js';
 import { RetouchOverlay, buildRetouchPanel, retouchState, deleteSelected, newSourceForSelected } from './tool-retouch.js';
 import { WarpOverlay, buildWarpPanel, needsFaces, ensureFaces } from './tool-warp.js';
 import { faceShape } from './warp.js';
-import { warpPass, chainPasses } from './warp.js';
+import { warpPass } from './warp.js';
 import { buildPresetsPanel, allPresets } from './panel-presets.js';
 import { computeHistogram, drawHistogram } from './histogram.js';
 import { openExport, renderExport, renderPixels } from './export.js';
@@ -74,7 +78,7 @@ import { toneBase, adapt } from './adapt.js';
 import { writeDNG } from './merge.js';
 import { expandFrame, EXPANDS } from './expand.js';
 import { readExif } from './exif.js';
-import { addJob, breathe, whenQuiet, registerKind, restoreJobs, trackActivity } from './jobs.js';
+import { addJob, defineJob, enqueue, breathe, whenQuiet, restoreJobs, trackActivity } from './jobs.js';
 import { mountJobs } from './jobs-ui.js';
 import { mountWelcome, openPrivacyCheck } from './welcome.js';
 import { denoiseStrength } from './ai/panel-sr.js';
@@ -88,24 +92,6 @@ import * as perf from './perf.js';
 const $ = (id) => document.getElementById(id);
 const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
-
-class History {
-  constructor(limit = 250) { this.stack = []; this.i = -1; this.limit = limit; }
-  reset(state) { this.stack = [JSON.stringify(state)]; this.i = 0; }
-  push(state) {
-    const s = JSON.stringify(state);
-    if (s === this.stack[this.i]) return false;
-    this.stack.length = this.i + 1;
-    this.stack.push(s);
-    if (this.stack.length > this.limit) this.stack.shift();
-    this.i = this.stack.length - 1;
-    return true;
-  }
-  undo() { return this.i > 0 ? JSON.parse(this.stack[--this.i]) : null; }
-  redo() { return this.i < this.stack.length - 1 ? JSON.parse(this.stack[++this.i]) : null; }
-  get canUndo() { return this.i > 0; }
-  get canRedo() { return this.i < this.stack.length - 1; }
-}
 
 const viewer = $('viewer');
 const canvas = $('gl');
@@ -124,6 +110,8 @@ function tracked(name, fn) {
     } catch (err) { end(); throw err; }
   };
 }
+// Every change to a photo record goes through here: its fields' policy says what syncs (photo-store.js).
+const photos = createPhotoStore({ catalog, cloud, sidecar: queueSidecar });
 const saveSoon = debounce(tracked('save', () => flushSave()), 400);
 function flushSave() {
   saveSoon.cancel();
@@ -131,14 +119,9 @@ function flushSave() {
   pendingSave = null;
   if (!job) return;
   const { e, params } = job;
-  e.params = params;
-  e.edited = true;
-  e.updatedAt = Date.now();
   // Edit like me learns from what the photo looked like before you edited it.
-  const look0 = !e.look0 && e.sample ? (e.look0 = startOfPhoto(e)) : undefined;
-  catalog.updatePhoto(e.id, { params, edited: true, updatedAt: e.updatedAt, ...(look0 && { look0 }) }).catch(() => {});
-  cloud.pushPhoto(e);
-  queueSidecar(e);
+  const look0 = !e.look0 && e.sample ? startOfPhoto(e) : undefined;
+  photos.update(e, { params, edited: true, ...(look0 && { look0 }) }).catch(() => {});
   if (app.images[app.cur] === e) saveThumb();
   else refreshThumbs([e]);
 }
@@ -147,14 +130,16 @@ const app = {
   images: [],
   cur: -1,
   img: null,
-  params: null,
+  // The open photo's edit, and its Undo history (src/edit.js).
+  get params() { return edits.params; },
+  set params(p) { edits.params = p; },
+  get history() { return edits.history; },
   preview: null,
   hist: null,
   engine: null,
   panel: null,
   clipboard: null,
   m: null,
-  history: new History(),
   state: {
     tool: 'edit', before: false, compare: 'off', splitX: 0.5, clip: false, showOverlay: true, sliding: false,
     activeMaskId: null, activeComp: 0, pick: null,
@@ -167,13 +152,9 @@ const app = {
   // The camera's built-in lens correction for the open photo (src/lens.js), or null.
   lensProfile() { return this.images[this.cur]?.lensProfile || null; },
 
-  commit() {
-    if (!this.params) return;
-    if (this.history.push(this.params)) {
-      this.persist();
-      this.updateUndo();
-    }
-  },
+  commit() { edits.commit(); },
+  // Replaces the whole edit; see replace() in src/edit.js for the options.
+  replaceEdit(p, opts) { edits.replace(p, opts); },
 
   // Snapshots: named versions of the open photo's edit, kept with the photo ({ id, name, params, at }).
   // Going to one is an ordinary edit, so Undo goes back.
@@ -183,39 +164,22 @@ const app = {
     if (!e || !this.params) return null;
     const list = e.snapshots || [];
     const s = { id: uid(), name: (name || '').trim() || `Snapshot ${list.length + 1}`, params: clone(this.params), at: Date.now() };
-    e.snapshots = [...list, s];
-    catalog.updatePhoto(e.id, { snapshots: e.snapshots });
+    photos.update(e, { snapshots: [...list, s] });
     return s;
   },
   applySnapshot(id) {
     const s = this.snapshots().find((x) => x.id === id);
     if (!s || !this.img) return;
-    this.params = deepMerge(defaultParams(this.img.aspect), clone(s.params));
-    this.commit();
-    this.rebuildPanel();
-    this.requestRender();
+    edits.replace(hydrate(s.params, this.img.aspect));
   },
   updateSnapshot(id, patch) {
     const e = this.images[this.cur];
     if (!e?.snapshots) return;
-    e.snapshots = patch ? e.snapshots.map((x) => (x.id === id ? { ...x, ...patch } : x)) : e.snapshots.filter((x) => x.id !== id);
-    catalog.updatePhoto(e.id, { snapshots: e.snapshots });
+    photos.update(e, { snapshots: patch ? e.snapshots.map((x) => (x.id === id ? { ...x, ...patch } : x)) : e.snapshots.filter((x) => x.id !== id) });
   },
 
-  restore(p) {
-    if (!p) return;
-    this.params = p;
-    if (!p.masks.some((m) => m.id === this.state.activeMaskId)) {
-      this.state.activeMaskId = p.masks[p.masks.length - 1]?.id || null;
-      this.state.activeComp = 0;
-    }
-    this.persist();
-    this.updateUndo();
-    this.rebuildPanel();
-    this.requestRender();
-  },
-  undo() { const p = this.history.undo(); if (p) { this.restore(p); this.toast('Undo'); } },
-  redo() { const p = this.history.redo(); if (p) { this.restore(p); this.toast('Redo'); } },
+  undo() { if (edits.undo()) this.toast('Undo'); },
+  redo() { if (edits.redo()) this.toast('Redo'); },
 
   updateUndo() {
     $('btnUndo').disabled = !this.history.canUndo;
@@ -237,11 +201,7 @@ const app = {
     this.requestRender();
   },
   applySettings(s, name) {
-    const was = this.params;
-    this.params = withSettings(this.params, s, this.img.aspect);
-    this.developFX?.play({ params: was, hold: new Promise((r) => setTimeout(r, 120)), minHold: 120 });
-    this.commit();
-    this.requestRender();
+    edits.replace(withSettings(this.params, s, this.img.aspect), { panel: 'refresh', animate: true });
     if (name) this.toast(`Applied “${name}”`);
   },
   presetLook: (p) => presetLook(p),
@@ -258,10 +218,7 @@ const app = {
   },
   resetAll() {
     if (!this.img) return;
-    this.params = defaultParams(this.img.aspect);
-    this.state.activeMaskId = null;
-    this.commit();
-    this.rebuildPanel();
+    edits.replace(defaultParams(this.img.aspect));
     this.fitView();
     this.toast('All edits reset');
   },
@@ -323,7 +280,7 @@ const app = {
     const key = `${cur.id}|${JSON.stringify(this.params)}`;
     if (srCache?.key === key) return srCache.image;
     srCache = null;
-    if (engineDirty) { await applySource(cur); engineDirty = false; }
+    await restoreEngine();
     await ai.ensure(cur, this.params);
     const { image } = await renderPixels(this);
     srCache = { key, image };
@@ -361,17 +318,15 @@ const app = {
   expand(kind, id = this.images[this.cur]?.id) {
     if (!id) throw new Error('Open a photo first');
     track('feature', `expand-${kind}`);
-    const e = this.images.find((x) => x.id === id);
     this.toast(`Generative Expand (${EXPANDS[kind].label}): added to background work`);
-    return addJob({ kind: 'expand', title: `Generative Expand · ${e?.name || ''}`, desc: { id, kind }, run: (job) => expandPhoto(id, kind, job) });
+    return enqueue('expand', { id, kind });
   },
   // HDR from one photo (hdr-one.js): queued; the fused linear DNG appears beside the original.
   hdrFromOne(strength = 'natural', id = this.images[this.cur]?.id) {
     if (!id) throw new Error('Open a photo first');
     track('feature', `hdr-one-${strength}`);
-    const e = this.images.find((x) => x.id === id);
     this.toast(`HDR from one photo (${HDR_ONE[strength].label}): added to background work`);
-    return addJob({ kind: 'hdr-one', title: `HDR from one photo · ${e?.name || ''}`, desc: { id, strength }, run: (job) => hdrOnePhoto(id, strength, job) });
+    return enqueue('hdr-one', { id, strength });
   },
   // AI Denoise (ai/denoise.js): queued; a denoised linear DNG appears beside each original.
   denoise({ strength = 0.5, ids, when } = {}) {
@@ -443,7 +398,7 @@ const app = {
     }
     if (kind === 'point') {
       // The colour as the Point Color stage sees it (after white balance and tone), from the GPU.
-      const [L, a, b] = this.engine.probeColor(effectiveParams(this.renderParams()), uv[0], uv[1]);
+      const [L, a, b] = this.engine.probeColor(this.renderParams(), uv[0], uv[1]);
       const swatch = '#' + this.sourceAt(uv).map((x) => Math.round(255 * clamp(x, 0, 1) ** (1 / 2.2)).toString(16).padStart(2, '0')).join('');
       (this.params.pointColor ||= []).push({ L, a, b, swatch, hue: 0, sat: 0, lum: 0, range: 50 });
       this.state.pointColor = this.params.pointColor.length - 1;
@@ -607,7 +562,7 @@ const app = {
 
   renderNow() {
     const E = this.engine;
-    if (!this.img || !E?.L || this._borrowed) return;
+    if (!this.img || !E?.L || developer.borrowed) return;
     const tFrame = performance.now();
     const d = DPR();
     const cw = Math.max(1, Math.round(viewer.clientWidth * d)), ch = Math.max(1, Math.round(viewer.clientHeight * d));
@@ -742,6 +697,17 @@ const app = {
   })(),
 };
 
+const edits = createEditSession({
+  state: app.state,
+  persist: () => app.persist(),
+  updateUndo: () => app.updateUndo(),
+  rebuildPanel: () => app.rebuildPanel(),
+  refreshPanel: () => app.refreshPanel(),
+  aiEnsure: () => app.aiEnsure(),
+  render: () => app.requestRender(),
+  animate: (was) => app.developFX?.play({ params: was, hold: new Promise((r) => setTimeout(r, 120)), minHold: 120 }),
+});
+
 function outputMatsFor(p, aspect, w, h) {
   const g = p.geometry;
   const toCropUV = A.scale(1 / w, 1 / h);
@@ -798,14 +764,13 @@ const saveThumb = debounce(tracked('thumbnail', async () => {
   if (!blob) return;
   thumbURL(e, blob);
   catalog.putThumb(e.id, blob);
-  e.thumbAspect = c.width / c.height;
-  catalog.updatePhoto(e.id, { thumbAspect: e.thumbAspect });
+  photos.update(e, { thumbAspect: c.width / c.height });
   if (cloud.cloud.available) {
     const k = 200 / Math.max(c.width, c.height);
     const t = el('canvas', { width: Math.round(c.width * k), height: Math.round(c.height * k) });
     t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
-    e.cloudThumb = t.toDataURL('image/jpeg', 0.72);
-    catalog.updatePhoto(e.id, { cloudThumb: e.cloudThumb });
+    // The thumbnail describes the photo, so it goes with it without moving "updated at".
+    photos.update(e, { cloudThumb: t.toDataURL('image/jpeg', 0.72) });
     cloud.pushPhoto(e, e.cloudThumb);
   }
   refreshLibrary();
@@ -847,16 +812,10 @@ async function mergeRemote(r) {
     return;
   }
   if ((r.updatedAt || 0) <= (e.updatedAt || 0)) return;
-  const patch = { rating: r.rating || 0, flag: r.flag || 0, params: r.params || null, edited: !!r.edited, updatedAt: r.updatedAt };
-  Object.assign(e, patch);
-  await catalog.updatePhoto(e.id, patch);
+  await photos.update(e, { rating: r.rating || 0, flag: r.flag || 0, params: r.params || null, edited: !!r.edited, updatedAt: r.updatedAt }, { from: 'remote' });
   if (r.thumb && r.thumb !== e.cloudThumb) { e.cloudThumb = r.thumb; const b = await (await fetch(r.thumb)).blob(); thumbURL(e, b); catalog.putThumb(e.id, b); }
   if (app.images[app.cur] === e && app.img && r.params && !app.state.sliding) {
-    app.params = deepMerge(defaultParams(app.img.aspect), r.params);
-    app.history.reset(app.params);
-    app.updateUndo();
-    app.rebuildPanel();
-    app.requestRender();
+    edits.replace(hydrate(r.params, app.img.aspect), { history: 'reset' });
     app.toast('Updated from your other device');
   }
 }
@@ -1012,27 +971,22 @@ function applyImported(e, st) {
 }
 
 // A small thumbnail with the photo's edits, rendered from its preview.
+// Leaves the engine borrowed: the caller restores it (restoreEngine) when its batch is done.
 async function editedThumb(bitmap, params, aspect) {
+  let s = null;
   try {
-    engineDirty = true;
-    await app.engine.setImage({ kind: 'display', bitmap }, computeStats(sampleData(bitmap)));
-    app.engine.camKey = null;
+    s = await developer.open({}, { bitmap, aspect, quick: true });
     const { crop } = params.geometry;
     const ar = crop.w / crop.h, long = 360;
     const w = Math.max(1, Math.round(ar >= 1 ? long : long * ar)), h = Math.max(1, Math.round(ar >= 1 ? long / ar : long));
-    const px = app.engine.readPixels(params, w, h, { ...outputMatsFor(params, aspect, w, h), scale: h / crop.h, cropTest: true });
+    const px = await s.render(params, w, h);
     const c = el('canvas', { width: w, height: h });
     c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), w, h), 0, 0);
     return await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.86));
-  } catch (err) { console.warn(err); return null; }
+  } catch (err) { console.warn(err); return null; } finally { s?.close(); }
 }
 
-async function restoreEngine() {
-  const cur = app.images[app.cur];
-  // A photo still opening has no pixels yet; opening it points the engine at it anyway.
-  if (engineDirty && cur && app.img && (cur.linear || cur.bitmap)) { await applySource(cur); app.requestRender(); }
-  engineDirty = false;
-}
+const restoreEngine = () => developer.restore();
 
 // Imports photos. Each item is { file } or { src: { folder, rel } } for a photo in a synced folder,
 // plus optional { xmp, lr, adobe } describing where its edits come from.
@@ -1073,7 +1027,7 @@ async function importItems(items, opts = {}) {
         if (applyImported(existing, st)) Object.assign(patch, { params: existing.params, edited: true });
         if (st) Object.assign(patch, { rating: existing.rating, flag: existing.flag, label: existing.label || '', keywords: existing.keywords || [] });
       }
-      if (Object.keys(patch).length) touch(existing, patch);
+      if (Object.keys(patch).length) photos.update(existing, patch, { from: 'sidecar' });
       it.lr?.collections.forEach((c) => (collections.get(c) || collections.set(c, []).get(c)).push(existing.key));
       if (it.lr?.copies?.length) copyJobs.push([existing, it.lr.copies, file]);
       first ||= existing;
@@ -1212,6 +1166,7 @@ async function makeVirtualCopy(id) {
     name: `Copy ${n}`, rating: e.rating || 0, flag: 0, label: e.label || '', keywords: [...(e.keywords || [])],
     params: e.params ? clone(e.params) : null, collections: [],
   }, file, e.bitmap);
+  await restoreEngine();
   if (!vc) return;
   refreshLibrary();
   renderStrip();
@@ -1258,8 +1213,7 @@ async function applyCatalog(cat) {
     const aspect = e.w && e.h ? e.w / e.h : 1.5;
     const patch = { rating: p.rating, flag: p.flag, label: p.label || '', keywords: [...new Set([...(e.keywords || []), ...(p.keywords || [])])] };
     if (p.crs) Object.assign(patch, { params: crsToParams(p.crs, aspect), edited: true });
-    touch(e, patch);
-    queueSidecar(e);
+    photos.update(e, patch);
     p.collections.forEach((c) => (cols.get(c) || cols.set(c, []).get(c)).push(e.key));
     n++;
   }
@@ -1268,7 +1222,7 @@ async function applyCatalog(cat) {
     if (al) await albums.addToAlbum(al.id, keys); else await albums.createAlbum(name, keys);
   }
   const cur = app.images[app.cur];
-  if (cur && app.img && cur.params) { app.params = deepMerge(defaultParams(app.img.aspect), cur.params); app.history.reset(app.params); app.rebuildPanel(); app.requestRender(); }
+  if (cur && app.img && cur.params) edits.replace(hydrate(cur.params, app.img.aspect), { history: 'reset' });
   refreshLibrary();
   renderStrip();
   return n;
@@ -1296,7 +1250,7 @@ async function syncFolder(f, opts = {}) {
       const sc = scName ? p.sidecars.get(scName.toLowerCase()) : null;
       const e = mine.get(p.rel);
       if (e) {
-        if (e.offline) touch(e, { offline: false });
+        if (e.offline) photos.update(e, { offline: false });
         if (sc && sc.lastModified > (e.xmpSeen || 0)) await pullSidecar(e, sc);
         continue;
       }
@@ -1307,7 +1261,7 @@ async function syncFolder(f, opts = {}) {
         lr: idx?.match(p.name, p.rel, p.size) || null,
       });
     }
-    for (const [rel, e] of mine) if (!seen.has(rel) && !e.offline) { e.offline = true; catalog.updatePhoto(e.id, { offline: true }); }
+    for (const [rel, e] of mine) if (!seen.has(rel) && !e.offline) photos.update(e, { offline: true });
     if (items.length) {
       folders.setBusy(f, true, `Importing ${items.length} photos…`);
       const had = new Set(app.images.map((e) => e.id));
@@ -1327,8 +1281,7 @@ async function syncFolder(f, opts = {}) {
 // A sidecar changed on disk: apply it unless it's the one we wrote.
 async function pullSidecar(e, sc) {
   const text = await folders.readText(e.src.folder, sc.rel);
-  e.xmpSeen = sc.lastModified;
-  if (!text || hashText(text) === e.xmpHash) { catalog.updatePhoto(e.id, { xmpSeen: e.xmpSeen }); return; }
+  if (!text || hashText(text) === e.xmpHash) { photos.update(e, { xmpSeen: sc.lastModified }); return; }
   const patch = { xmpSeen: sc.lastModified };
   {
     const st = readXmpSettings(text, e.w && e.h ? e.w / e.h : 1.5);
@@ -1336,15 +1289,12 @@ async function pullSidecar(e, sc) {
       applyImported(e, st);
       Object.assign(patch, { params: e.params, edited: e.edited, rating: e.rating, flag: e.flag, xmpHash: hashText(text) });
       if (app.images[app.cur] === e && app.img && st.params) {
-        app.params = deepMerge(defaultParams(app.img.aspect), e.params);
-        app.history.reset(app.params);
-        app.rebuildPanel();
-        app.requestRender();
+        edits.replace(hydrate(e.params, app.img.aspect), { history: 'reset' });
         app.toast('Edits updated from the folder');
       }
     }
   }
-  touch(e, patch);
+  photos.update(e, patch, { from: 'sidecar' });
 }
 
 // Writes the photo's edits next to it (debounced per photo).
@@ -1357,10 +1307,10 @@ function queueSidecar(e) {
   sidecarTimers.set(e.id, setTimeout(async () => {
     sidecarTimers.delete(e.id);
     const aspect = e.w && e.h ? e.w / e.h : 1.5;
-    const p = e.params ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
+    const p = hydrate(e.params, aspect);
     const text = buildXmp(p, { aspect, raw: e.raw, rating: e.rating, flag: e.flag, label: e.label, keywords: e.keywords });
     const t = await folders.writeSidecar(e.src, sidecarNames(e.name, e.raw)[0], text);
-    if (t) { e.xmpHash = hashText(text); e.xmpSeen = t; catalog.updatePhoto(e.id, { xmpHash: e.xmpHash, xmpSeen: t }); }
+    if (t) photos.update(e, { xmpHash: hashText(text), xmpSeen: t });
   }, 1500));
 }
 
@@ -1492,18 +1442,15 @@ app.cameraMatch = {
       // Each RAW rendered with default settings on the editor's engine (borrowed: the viewer
       // holds still), exactly as the editor would show it, from a small develop (800 px: the fit
       // looks at 160 px).
-      app._borrowed = true;
       const render = async (file) => {
         const f = await read(file), next = files[files.indexOf(file) + 1];
         if (next) read(next);
-        const lin = await decodeRawLinear(f, { quality: prefs.rawQuality, half: 1, background: true, preview: false, long: 800 });
-        if (cameraKey(lin.meta) !== key) return null;
-        engineDirty = true;
-        await app.engine.setImage({ kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain }, {});
-        app.engine.camKey = null;
-        app.engine.setLensProfile((await readLensProfile(f).catch(() => null)) || (lin.meta?.lens ? await lensfunProfile(lin.meta).catch(() => null) : null));
-        const aspect = lin.w / lin.h, p = defaultParams(aspect), w = 640, h = Math.round(w / aspect);
-        return { data: app.engine.readPixels(p, w, h, { ...outputMatsFor(p, aspect, w, h), scale: h / p.geometry.crop.h, cropTest: true }), w, h };
+        const s = await developer.open({ raw: true }, { file: f, rawOpts: { half: 1, background: true, preview: false, long: 800 } });
+        try {
+          if (s.camKey !== key) return null;
+          const p = defaultParams(s.aspect), w = 640, h = Math.round(w / s.aspect);
+          return { data: await s.render(p, w, h), w, h };
+        } finally { s.close(); }
       };
       const cameraJpeg = async (file) => { const f = await read(file); reads.delete(file); return decodeCameraJpeg(f, 640); };
       const r = await learnCamera(files, { render, decodeFile: cameraJpeg }, (x) => { if (x < 1) app.toast(`Learning your ${key}’s color… ${Math.round(x * files.length) + 1} of ${files.length}`); });
@@ -1514,7 +1461,7 @@ app.cameraMatch = {
       const gain = Math.round((1 - r.err[1] / r.err[0]) * 100);
       app.toast(`Learned from ${r.photos} photo${r.photos === 1 ? '' : 's'}${gain > 0 ? `: ${gain}% closer to the camera’s JPEGs` : ': Rembrandt already matches this camera closely'}`);
     } finally {
-      if (app._borrowed) { app._borrowed = false; const e = app.images[app.cur]; if (engineDirty && e && app.img) await applySource(e); engineDirty = false; }
+      await restoreEngine();
       this.busy = false; app.refreshPanel(); app.requestRender();
     }
   },
@@ -1653,7 +1600,7 @@ async function applySourceNow(e) {
   // Photos imported before EXIF was read: pick up their camera details and date taken now.
   if (!e.raw && !e.meta && e.file && !e.exifTried) {
     e.exifTried = true;
-    readExif(e.file).then((m) => { if (m) touch(e, { meta: m }); }).catch(() => {});
+    readExif(e.file).then((m) => { if (m) photos.update(e, { meta: m }); }).catch(() => {});
   }
   // No built-in correction: look the lens up in Lensfun once its name is known (after the RAW decode).
   if (e.raw && e.meta?.lens && !e.lensProfile && !e.lensfunTried) {
@@ -1725,8 +1672,8 @@ function developRaw(e, { now = false } = {}) {
       // Developed before: a half-size request may have brought the stored full-size develop.
       const small = half && lin.half;
       perf.mark(small ? 'develop-half' : 'develop-full', { ms: lin.meta?.decodeMs, native: !!lin.meta?.native, w: lin.w, h: lin.h, ...lin.meta?.timing });
-      e.meta = lin.meta;
-      if (!small) catalog.updatePhoto(e.id, { meta: lin.meta, w: lin.w, h: lin.h });
+      if (small) e.meta = lin.meta;
+      else photos.update(e, { meta: lin.meta, w: lin.w, h: lin.h });
       if (app.images[app.cur] !== e) { done(); return; }
       // A full develop that finished first (the photo was reopened meanwhile) wins over a half one.
       if (half && e.linear && !e.linear.half) return;
@@ -1795,8 +1742,7 @@ function prefetchNeighbours() {
         const stored = await developAhead(f, prefs.rawQuality).finally(endPrefetch);
         if (stored !== null) {
           perf.mark('prefetched', { ms: Math.round(performance.now() - t0), native: true, stored });
-          n.ahead = aheadVersion();
-          catalog.updatePhoto(n.id, { ahead: n.ahead }).catch(() => {});
+          photos.update(n, { ahead: aheadVersion() }).catch(() => {});
           continue;
         }
         const lin = await decodeRawLinear(await readable(f), { quality: prefs.rawQuality, half: 1, background: true });
@@ -1829,7 +1775,7 @@ function developAheadLater(list, { restart = false } = {}) {
     ahead.queued.add(e.id);
     ahead.queue.push(e);
     n++;
-    if (e.ahead !== 'queued') { e.ahead = 'queued'; catalog.updatePhoto(e.id, { ahead: 'queued' }).catch(() => {}); }
+    if (e.ahead !== 'queued') photos.update(e, { ahead: 'queued' }).catch(() => {});
   }
   runAhead();
 }
@@ -1851,8 +1797,7 @@ async function runAhead() {
       const ok = await developAhead(f, prefs.rawQuality).finally(endAhead);
       if (ok === null) { ahead.queue = []; ahead.queued.clear(); break; }   // no native side here
       perf.mark('ahead', { ms: Math.round(performance.now() - t0), ok });
-      e.ahead = aheadVersion();
-      catalog.updatePhoto(e.id, { ahead: e.ahead }).catch(() => {});
+      photos.update(e, { ahead: aheadVersion() }).catch(() => {});
     }
   } finally { ahead.running = false; }
 }
@@ -1911,8 +1856,7 @@ async function select(i) {
     } catch (err) {
       console.error(err);
       if (err?.name === 'NotReadableError') {
-        e.offline = true;
-        catalog.updatePhoto(e.id, { offline: true }).catch(() => {});
+        photos.update(e, { offline: true }).catch(() => {});
         refreshLibrary();
         app.toast(`This browser lost its copy of ${e.name} — import it again to edit`);
       } else app.toast(`Couldn't open ${e.name}: ${reason(err)}`);
@@ -1923,13 +1867,8 @@ async function select(i) {
   const w = e.linear ? e.linear.w : e.bitmap.width, h = e.linear ? e.linear.h : e.bitmap.height;
   const aspect = w / h;
   app.img = null;
-  const params = e.params && e.params.v === 1 ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
-  app.params = params;
   app.preview = null;
-  app.state.activeMaskId = params.masks[params.masks.length - 1]?.id || null;
-  app.state.activeComp = 0;
-  app.history.reset(params);
-  app.updateUndo();
+  edits.open(hydrate(e.params, aspect));
   app.img = { name: e.name, aspect, kind: e.kind, raw: e.raw };
   track('photo_open', e.raw ? 'raw' : (e.kind || 'other'));
   await applySource(e);
@@ -1990,7 +1929,7 @@ function detachPhotos(ids) {
   if (cur && set.has(cur.id)) {
     app.cur = -1;
     app.img = null;
-    app.params = null;
+    edits.open(null);
     document.body.classList.remove('has-image');
     $('fileTitle').textContent = '';
     $('info').textContent = '';
@@ -2102,18 +2041,13 @@ async function removePhotos(ids, opts) {
   await finalizeDelete(detachPhotos(ids).map(([e]) => e), opts);
 }
 
-function touch(e, patch) {
-  Object.assign(e, patch, { updatedAt: Date.now() });
-  catalog.updatePhoto(e.id, { ...patch, updatedAt: e.updatedAt });
-  cloud.pushPhoto(e);
-}
 function setRating(ids, rating) {
-  for (const e of byIds(ids)) { touch(e, { rating }); queueSidecar(e); }
+  for (const e of byIds(ids)) photos.update(e, { rating });
   refreshLibrary();
   renderStrip();
 }
 function setFlag(ids, flag) {
-  for (const e of byIds(ids)) { touch(e, { flag }); queueSidecar(e); }
+  for (const e of byIds(ids)) photos.update(e, { flag });
   refreshLibrary();
   renderStrip();
 }
@@ -2121,7 +2055,7 @@ function setFlag(ids, flag) {
 function setLabel(ids, label) {
   const list = byIds(ids);
   const clear = label && list.every((e) => e.label === label);
-  for (const e of list) { touch(e, { label: clear ? '' : label }); queueSidecar(e); }
+  for (const e of list) photos.update(e, { label: clear ? '' : label });
   refreshLibrary();
   renderStrip();
 }
@@ -2135,8 +2069,7 @@ function editKeywords(ids) {
   const next = [...new Set(text.split(',').map((k) => k.trim()).filter(Boolean))];
   for (const e of list) {
     const keep = (e.keywords || []).filter((k) => !common.includes(k));
-    touch(e, { keywords: [...new Set([...keep, ...next])] });
-    queueSidecar(e);
+    photos.update(e, { keywords: [...new Set([...keep, ...next])] });
   }
   refreshLibrary();
 }
@@ -2147,7 +2080,7 @@ const photoAspect = (e) => (app.images[app.cur] === e && app.img ? app.img.aspec
 // A photo's full edit (the live one for the photo open in the editor).
 function editOf(e) {
   if (app.images[app.cur] === e && app.params) return app.params;
-  return e.params && e.params.v === 1 ? deepMerge(defaultParams(photoAspect(e)), e.params) : defaultParams(photoAspect(e));
+  return hydrate(e.params, photoAspect(e));
 }
 
 async function copyEditsFrom(id, choose = false) {
@@ -2167,8 +2100,8 @@ function changeEdits(ids, fn, message) {
   const cur = app.images[app.cur];
   const before = list.map((e) => [e, clone(editOf(e))]);
   const apply = (e, p) => {
-    if (e === cur && app.img) { app.params = p; app.commit(); app.rebuildPanel(); app.requestRender(); }
-    else { touch(e, { params: p, edited: true }); queueSidecar(e); }
+    if (e === cur && app.img) edits.replace(p);
+    else photos.update(e, { params: p, edited: true });
   };
   for (const e of list) apply(e, fn(editOf(e), photoAspect(e), e));
   refreshLibrary();
@@ -2324,7 +2257,7 @@ async function editLikeMe(ids) {
     if (e.look0 || filled >= 60) continue;
     await whenQuiet();
     const start = await startFromFile(e).catch(() => null);
-    if (start) { touch(e, { look0: start }); filled++; }
+    if (start) { photos.update(e, { look0: start }); filled++; }
   }
   const examples = edited.filter((e) => e.look0).map((e) => ({ start: e.look0, params: editOf(e) }));
   if (examples.length < MIN_EXAMPLES) {
@@ -2352,8 +2285,9 @@ const smartSay = (t) => { smartState.progress = t; smartState.listeners.forEach(
 function queueSmartIndex() {
   if (!prefs.smartSearch || !aiOn() || smartQueued) return;
   smartQueued = true;
-  addJob({ kind: 'smart-index', title: 'Smart search', when: 'now', desc: {}, run: runSmartIndex });
+  enqueue('smart-index', {}, { when: 'now' });
 }
+defineJob('smart-index', { title: () => 'Smart search', run: (d, job) => { smartQueued = true; return runSmartIndex(job); } });
 async function runSmartIndex(job) {
   try {
     if (!(await clip.downloaded())) smartSay('Downloading the search model…');
@@ -2368,8 +2302,7 @@ async function runSmartIndex(job) {
       if (!blob) continue;
       const bm = await createImageBitmap(blob).catch(() => null);
       if (!bm) continue;
-      try { e.clip = clip.pack(await clip.imageEmbedding(bm)); } finally { bm.close(); }
-      catalog.updatePhoto(e.id, { clip: e.clip });
+      try { photos.update(e, { clip: clip.pack(await clip.imageEmbedding(bm)) }); } finally { bm.close(); }
     }
     smartSay(`Ready · ${app.images.filter((e) => e.clip).length} photos`);
   } catch (err) { smartSay(`Couldn’t set up Smart search: ${err.message}`); throw err; } finally { smartQueued = false; }
@@ -2390,45 +2323,30 @@ async function smartScores(q) {
 // The hero: the photo open in the editor when it is one of them, else the first selected.
 const heroOf = (ids) => { const cur = app.images[app.cur]; return cur && ids.includes(cur.id) ? cur : byIds(ids)[0]; };
 function queueConsistent(ids, heroId) {
-  return addJob({ kind: 'consistent', title: `Make consistent · ${plural(ids.length)}`, when: 'now', desc: { ids, heroId }, run: (job) => runConsistent(ids, heroId, job) });
+  return enqueue('consistent', { ids, heroId }, { when: 'now' });
 }
 // Puts photo `e` on the engine (RAWs developed at half size) and returns a renderer for its settings.
 const MATCH_PX = 256;
 async function matchRenderer(e) {
-  const file = await originalFile(e).catch(() => null);
-  if (!file) return null;
-  let src, sample, aspect, camKey = null, bitmap = null;
-  if (e.raw) {
-    const lin = await decodeRawLinear(file, { quality: prefs.rawQuality, half: 1, background: true });
-    src = { kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain };
-    sample = { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h };
-    aspect = lin.w / lin.h; camKey = cameraKey(lin.meta || e.meta);
-  } else {
-    bitmap = (await decodeFile(file)).bitmap;
-    src = { kind: 'display', bitmap }; sample = sampleData(bitmap); aspect = bitmap.width / bitmap.height;
-  }
-  engineDirty = true;
-  await app.engine.setImage(src, computeStats(sample));
-  app.engine.camKey = camKey;
-  app.engine.setLensProfile(e.lensProfile || null);
+  const s = await developer.open(e, { rawOpts: { half: 1, background: true } });
   return {
     render: async (p) => {
       const { crop } = p.geometry, ar = crop.w / crop.h;
       const w = Math.max(1, Math.round(ar >= 1 ? MATCH_PX : MATCH_PX * ar)), h = Math.max(1, Math.round(ar >= 1 ? MATCH_PX / ar : MATCH_PX));
-      return { data: app.engine.readPixels(p, w, h, { ...outputMatsFor(p, aspect, w, h), scale: h / crop.h, cropTest: true }), w, h };
+      return { data: await s.render(p, w, h), w, h };
     },
-    close: () => bitmap?.close?.(),
+    close: s.close,
   };
 }
+defineJob('consistent', { title: (d) => `Make consistent · ${plural(d.ids.length)}`, run: (d, job) => runConsistent(d.ids, d.heroId, job) });
 async function runConsistent(ids, heroId, job) {
   const hero = app.images.find((x) => x.id === heroId), list = byIds(ids).filter((e) => e !== hero);
   if (!hero || !list.length) return;
   const found = new Map();
   let partly = 0;
-  app._borrowed = true;   // the viewer holds still while the engine shows other photos
   try {
     job.setProgress(0, `Measuring “${hero.name}”`);
-    const hr = await matchRenderer(hero);
+    const hr = await matchRenderer(hero).catch(() => null);
     if (!hr) throw new Error(`The original of “${hero.name}” isn’t available`);
     const hp = await hr.render(editOf(hero)), target = measureLook(hp.data, hp.w, hp.h);
     hr.close();
@@ -2444,7 +2362,6 @@ async function runConsistent(ids, heroId, job) {
       } finally { r.close(); }
     }
   } finally {
-    app._borrowed = false;
     await restoreEngine();
   }
   if (!found.size) { app.toast('Nothing to match: the originals aren’t on this device'); return; }
@@ -2455,8 +2372,9 @@ async function runConsistent(ids, heroId, job) {
 // Culling (cull.js) as a background job: per photo, sharpness and eyes from a 1024 px decode, then
 // the best of each burst is picked and clear misses rejected. One Undo puts every flag back.
 function queueCull(ids) {
-  return addJob({ kind: 'cull', title: `Pick the best · ${plural(ids.length)}`, when: 'now', desc: { ids }, run: (job) => runCull(ids, job) });
+  return enqueue('cull', { ids }, { when: 'now' });
 }
+defineJob('cull', { title: (d) => `Pick the best · ${plural(d.ids.length)}`, run: (d, job) => runCull(d.ids, job) });
 async function runCull(ids, job) {
   const list = byIds(ids), items = [];
   const takenAt = (e) => (e.meta?.timestamp ? e.meta.timestamp * 1000 : e.lastModified || 0);
@@ -2498,8 +2416,11 @@ async function runCull(ids, job) {
 function queueDenoise(id, strength, when) {
   const e = app.images.find((x) => x.id === id);
   if (!e) return null;
-  return addJob({ kind: 'denoise', title: `AI Denoise · ${e.name}`, when, desc: { id, strength }, run: (job) => denoisePhoto(id, strength, job) });
+  return enqueue('denoise', { id, strength }, { when });
 }
+// Background job kinds below are named after their photo (the photo may be gone by the time one runs).
+const photoName = (id) => app.images.find((x) => x.id === id)?.name || '';
+defineJob('denoise', { title: (d) => `AI Denoise · ${photoName(d.id)}`, run: (d, job) => denoisePhoto(d.id, d.strength, job) });
 async function denoisePhoto(id, strength, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2525,7 +2446,7 @@ async function denoisePhoto(id, strength, job) {
   const out = new File([dng], `${base}-Denoise.dng`, { type: 'image/x-adobe-dng', lastModified: e.lastModified || Date.now() });
   const [made] = (await importItems([{ file: out }], { open: false })) || [];
   // The open photo's edit may not be saved yet: it counts too.
-  if (made && (e.edited || app.images[app.cur] === e)) touch(made, { params: clone(editOf(e)), edited: true, rating: e.rating, flag: e.flag });
+  if (made && (e.edited || app.images[app.cur] === e)) photos.update(made, { params: clone(editOf(e)), edited: true, rating: e.rating, flag: e.flag });
   if (made) { { job.open = () => openInEditor(made.id); job.resultId = made.id; } refreshThumbs([made]); }
   app.toast(`Denoised copy of “${e.name}” is ready`, made ? { action: { label: 'Open', onClick: () => openInEditor(made.id) } } : {});
   return { w: frame.w, h: frame.h };
@@ -2576,11 +2497,12 @@ async function importBeside(e, r, { model, suffix, adjust = () => {} }) {
   if (made && (e.edited || app.images[app.cur] === e)) {
     const p = withSettings(defaultParams(r.w / r.h), developSettings(editOf(e)), r.w / r.h);
     adjust(p);
-    touch(made, { params: p, edited: true, rating: e.rating, flag: e.flag });
+    photos.update(made, { params: p, edited: true, rating: e.rating, flag: e.flag });
   }
   if (made) refreshThumbs([made]);
   return made;
 }
+defineJob('expand', { title: (d) => `Generative Expand · ${photoName(d.id)}`, run: (d, job) => expandPhoto(d.id, d.kind, job) });
 async function expandPhoto(id, kind, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2600,6 +2522,7 @@ async function expandPhoto(id, kind, job) {
   app.toast(`Expanded copy of “${e.name}” is ready`, made ? { action: { label: 'Open', onClick: () => openInEditor(made.id) } } : {});
   return { w: r.w, h: r.h };
 }
+defineJob('hdr-one', { title: (d) => `HDR from one photo · ${photoName(d.id)}`, run: (d, job) => hdrOnePhoto(d.id, d.strength, job) });
 async function hdrOnePhoto(id, strength, job) {
   const e = app.images.find((x) => x.id === id);
   if (!e) throw new Error('That photo is no longer in the library');
@@ -2648,10 +2571,13 @@ function mergePhotos(ids, kind, when) {
   track('feature', `merge-${kind}`);
   const M = MERGES[kind];
   if (ids.length < M.min) { app.toast(`Select at least ${M.min} photos`); return null; }
-  const first = app.images.find((e) => ids.includes(e.id));
   app.toast(`${M.name}: added to background work`);
-  return addJob({ kind: 'merge', title: `${M.name} · ${plural(ids.length)}${first ? ` from ${first.name}` : ''}`, when, desc: { ids, kind }, run: (job) => runMerge(ids, kind, job) });
+  return enqueue('merge', { ids, kind }, { when });
 }
+defineJob('merge', {
+  title: (d) => { const first = app.images.find((e) => d.ids.includes(e.id)); return `${MERGES[d.kind].name} · ${plural(d.ids.length)}${first ? ` from ${first.name}` : ''}`; },
+  run: (d, job) => runMerge(d.ids, d.kind, job),
+});
 async function runMerge(ids, kind, job) {
   const M = MERGES[kind];
   const takenAt = (e) => (e.meta?.timestamp ? e.meta.timestamp * 1000 : e.lastModified || 0);
@@ -2827,7 +2753,50 @@ async function loadBackground(p) {
 const SMALL = 360;
 let srCache = null;
 let navSide = null;
-let engineDirty = false;
+// Rendering photos other than the open one, on the editor's engine (src/develop-session.js).
+const developer = createDeveloper({
+  get engine() { return app.engine; },
+  viewer: {
+    // A photo still opening has no pixels yet; opening it points the engine at it anyway.
+    photo: () => { const cur = app.images[app.cur]; return cur && app.img && (cur.linear || cur.bitmap) ? cur : null; },
+    show: async (e) => { await applySource(e); app.requestRender(); },
+  },
+  async decode(e, { file, bitmap, aspect, rawOpts } = {}) {
+    if (bitmap) return { src: { kind: 'display', bitmap }, sample: sampleData(bitmap), aspect: aspect || bitmap.width / bitmap.height, camKey: null, meta: e.meta };
+    const f = file || await originalFile(e).catch(() => null);
+    if (!f) throw new Error(`The original of “${e.name}” isn’t available`);
+    let lin = null, bmp = null;
+    if (rawOpts && e.raw) lin = await decodeRawLinear(f, { quality: prefs.rawQuality, ...rawOpts });
+    else {
+      const d = await decodeFile(f);
+      bmp = d.bitmap; lin = d.linear || null;
+      if (d.raw && !lin) { try { lin = await decodeRawLinear(f, { quality: prefs.rawQuality }); } catch { lin = null; } }
+    }
+    const sample = lin ? (lin.preview ? { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h } : null) : sampleData(bmp);
+    return {
+      src: lin ? { kind: 'linear', data: lin.data, w: lin.w, h: lin.h, gain: lin.gain } : { kind: 'display', bitmap: bmp },
+      sample, aspect: lin ? lin.w / lin.h : bmp.width / bmp.height,
+      camKey: lin ? cameraKey(lin.meta || e.meta) : null, meta: lin?.meta || e.meta, bitmap: bmp, linear: lin, file: f,
+    };
+  },
+  stats: computeStats,
+  // Built-in lens corrections from the RAW, else Lensfun once the lens is known.
+  async lens(e, d) {
+    if (!d.linear) return e.lensProfile || null;
+    if (e.lensProfile === undefined) e.lensProfile = await readLensProfile(d.file).catch(() => null);
+    if (!e.lensProfile && d.meta?.lens) e.lensProfile = await lensfunProfile(d.meta).catch(() => null);
+    return e.lensProfile;
+  },
+  async prepare(work, params) {
+    const d = work.decoded;
+    if (!work.tmp) { work.tmp = { bitmap: d.bitmap, linear: d.linear, sample: d.sample, ai: work.photo.ai }; ai.bind(app.engine, work.tmp); }
+    await ai.ensure(work.tmp, params);
+    work.photo.ai = work.tmp.ai;
+    if (needsFaces(params)) params.warp.faces = (work.faces ??= (await detectFaces(work.tmp).catch(() => [])).map(faceShape));
+    await loadBackground(params);
+  },
+  mats: outputMatsFor,
+});
 
 // The engine renders effective settings (switched-off groups use their defaults).
 let canvasBg = [0.08, 0.08, 0.09];
@@ -2854,16 +2823,15 @@ function loadLook(eng, p) {
   }
   return lutLoads.get(key);
 }
+// Every engine entry point renders these settings (see setResolver in engine/src/engine.js).
+const resolveSettings = (eng, p) => { loadLook(eng, p); return withCam(eng, effectiveParams(p)); };
 class AppEngine extends Engine {
-  render(p, v) { loadLook(this, p); return super.render(withCam(this, effectiveParams(p)), { bg: canvasBg, ...v }); }
-  renderBefore(p, v) { return super.renderBefore(effectiveParams(p), { bg: canvasBg, ...v }); }
-  readPixels(p, w, h, v) { loadLook(this, p); return super.readPixels(withCam(this, effectiveParams(p)), w, h, v); }
   async exportPixels(p, cropW, cropH, outH, ...rest) {
     await loadLook(this, p);
     // Larger than the on-screen level: needs the full-size develop of the open photo.
     const e = app.images[app.cur];
-    if (!app._borrowed && e?.linear?.half && outH > this.levelSize('preview').h * cropH) await fullDevelop(e);
-    return super.exportPixels(withCam(this, effectiveParams(p)), cropW, cropH, outH, ...rest);
+    if (!developer.borrowed && e?.linear?.half && outH > this.levelSize('preview').h * cropH) await fullDevelop(e);
+    return super.exportPixels(p, cropW, cropH, outH, ...rest);
   }
 }
 // Imports a .cube file as a look for every photo, and applies it to this one.
@@ -2889,35 +2857,20 @@ async function renderPhotoForExport(id, opts) {
   const base = e.name.replace(/\.[^.]+$/, '');
   const cur = app.images[app.cur];
   if (e === cur && app.img) {
-    if (engineDirty) { await applySource(cur); engineDirty = false; }
+    await restoreEngine();
     await ai.ensure(cur, app.params);
     const { blob } = await renderExport(app, { ...opts, meta: e.meta, original: e.name });
     return { blob, base };
   }
   const file = await originalFile(e);
   if (!file) return null;
-  const d = await decodeFile(file);
-  let lin = d.linear || null;
-  if (d.raw && !lin) { try { lin = await decodeRawLinear(file, { quality: prefs.rawQuality }); } catch { lin = null; } }
-  const sample = lin ? { data: lin.preview.data, w: lin.preview.w, h: lin.preview.h } : sampleData(d.bitmap);
-  const w = lin ? lin.w : d.bitmap.width, h = lin ? lin.h : d.bitmap.height;
-  const aspect = w / h;
-  const params = e.params && e.params.v === 1 ? deepMerge(defaultParams(aspect), e.params) : defaultParams(aspect);
-  engineDirty = true;
-  await app.engine.setImage(lin ? { kind: 'linear', data: lin.data, w, h, gain: lin.gain } : { kind: 'display', bitmap: d.bitmap }, computeStats(sample));
-  app.engine.camKey = lin ? cameraKey(lin.meta || e.meta) : null;
-  if (d.raw && e.lensProfile === undefined) e.lensProfile = await readLensProfile(file);
-  if (d.raw && !e.lensProfile && lin?.meta?.lens) e.lensProfile = await lensfunProfile(lin.meta).catch(() => null);
-  app.engine.setLensProfile(e.lensProfile);
-  const tmp = { bitmap: d.bitmap, linear: lin, sample, ai: e.ai };
-  ai.bind(app.engine, tmp);
-  await ai.ensure(tmp, params);
-  if (needsFaces(params)) params.warp.faces = (await detectFaces(tmp).catch(() => [])).map(faceShape);
-  e.ai = tmp.ai;
-  await loadBackground(params);
-  const { blob } = await renderExport(app, { ...opts, meta: e.meta || lin?.meta }, params, (p, ww, hh) => outputMatsFor(p, aspect, ww, hh));
-  d.bitmap?.close?.();
-  return { blob, base };
+  const s = await developer.open(e, { file });
+  try {
+    const params = hydrate(e.params, s.aspect);
+    await s.prepare(params);
+    const { blob } = await renderExport(app, { ...opts, meta: e.meta || s.decoded.linear?.meta }, params, (p, ww, hh) => outputMatsFor(p, s.aspect, ww, hh));
+    return { blob, base };
+  } finally { s.close(); }
 }
 
 function sharePhotos(ids, title) {
@@ -2927,20 +2880,12 @@ function sharePhotos(ids, title) {
     exportPhotos,
     signIn: () => setMode('account', 'cloud'),
   });
-  $('shareDialog').addEventListener('close', async () => {
-    const cur = app.images[app.cur];
-    if (engineDirty && cur && app.img) { await applySource(cur); app.requestRender(); }
-    engineDirty = false;
-  }, { once: true });
+  $('shareDialog').addEventListener('close', restoreEngine, { once: true });
 }
 
 function exportPhotos(ids) {
   openExport(app, ids, renderPhotoForExport);
-  $('exportDialog').addEventListener('close', async () => {
-    const cur = app.images[app.cur];
-    if (engineDirty && cur && app.img) { await applySource(cur); app.requestRender(); }
-    engineDirty = false;
-  }, { once: true });
+  $('exportDialog').addEventListener('close', restoreEngine, { once: true });
 }
 
 // ================================================================== pointer & wheel
@@ -3254,8 +3199,7 @@ async function freeDeviceSpace() {
     if (!(have.has(e.key) || e.linked) || e === app.images[app.cur] || e.offline) continue;
     await catalog.deleteFile(e.id);
     e.file = null;
-    e.offline = true;
-    await catalog.updatePhoto(e.id, { offline: true, stored: false });
+    await photos.update(e, { offline: true, stored: false });
     n++;
   }
   refreshLibrary();
@@ -3276,8 +3220,7 @@ const accountHooks = {
     for (const b of data.photos) {
       const e = app.images.find((x) => x.key === b.key);
       if (!e) continue;
-      Object.assign(e, { rating: b.rating || 0, flag: b.flag || 0, params: b.params || null, edited: !!b.params });
-      await catalog.updatePhoto(e.id, { rating: e.rating, flag: e.flag, params: e.params, edited: e.edited });
+      await photos.update(e, { rating: b.rating || 0, flag: b.flag || 0, params: b.params || null, edited: !!b.params }, { from: 'remote' });
       n++;
     }
     const cur = app.images[app.cur];
@@ -3434,7 +3377,7 @@ window.addEventListener('keydown', (e) => {
   if (LAB[k]) { setLabel(current(), LAB[k]); e.preventDefault(); return; }
   if (lr && t !== 'crop' && !e.shiftKey) {
     const did = { p: () => setFlag(current(), 1), x: () => setFlag(current(), -1), u: () => setFlag(current(), 0),
-      v: () => { app.params = { ...app.params, bw: !app.params.bw }; app.commit(); app.refreshPanel(); app.requestRender(); },
+      v: () => edits.replace({ ...app.params, bw: !app.params.bw }, { panel: 'refresh' }),
       k: () => app.setTool('masks') }[k];
     if (did) { did(); e.preventDefault(); return; }
   }
@@ -3533,7 +3476,7 @@ function boot() {
   canvasBg = cssRGB('--canvas');
   onThemeChange(() => {
     canvasBg = cssRGB('--canvas');
-    if (app.engine) app.engine.beforeKey = null;
+    app.engine?.setBackground(canvasBg);
     app.refreshPanel();
     app.requestRender();
   });
@@ -3548,13 +3491,16 @@ function boot() {
   document.querySelectorAll('[data-icon]').forEach((n) => n.prepend(icon(n.dataset.icon)));
   try {
     app.engine = new AppEngine(canvas);
-    app.engine.hostPasses = chain(refocusPass, localAdjustments, studioPass, lensPass, motionPass);
+    app.engine.setResolver((p) => resolveSettings(app.engine, p));
+    app.engine.setBackground(canvasBg);
+    for (const pass of [refocusPass, localAdjustments, studioPass, lensPass, motionPass]) app.engine.use('host', pass);
     refocusPass.wake = () => app.requestRender();
     // Test hook: ?debug exposes the app to automated checks.
     if (new URLSearchParams(location.search).has('debug')) { window.__rembrandt = app; app._draft = draft; app._import = importApi; app._open = openInEditor; app._similar = findSimilar; app._merge = mergePhotos; app._watch = applyWatch; app._library = () => library; app._cull = runCull; app._consistent = runConsistent; app._matchRenderer = matchRenderer; }
     if (!prefs.since) { prefs.since = Date.now(); savePrefs(); }   // for "Since you switched" in Settings
-    app.engine.sourcePasses = chainPasses(warpPass, retouchPasses);
-    fillHooks.onReady = () => { if (app.engine.L) app.engine.L.baseKey = null; app.requestRender(); };
+    app.engine.use('source', warpPass);
+    app.engine.use('source', retouchPasses);
+    fillHooks.onReady = () => app.requestRender();
     ai.onChange(() => { if (app.state.tool === 'ai' || app.state.tool === 'masks') app.refreshPanel(); app.requestRender(); });
     // The shaders compile once the window has painted, not before it.
     setTimeout(() => app.engine.warm().catch((err) => { if (!app.img) cantRun(err); else console.error(err); }), 0);
@@ -3607,14 +3553,7 @@ function boot() {
   window.lumen = app; // handy for debugging from the console
   albums.loadAlbums().then(loadCatalog).then(() => folders.loadFolders().catch((e) => console.warn(e))).then(() => {
     refreshLibrary();
-    // Background work: kinds that can come back after a restart, then last session's queue.
-    registerKind('denoise', (d, job) => denoisePhoto(d.id, d.strength, job));
-    registerKind('expand', (d, job) => expandPhoto(d.id, d.kind, job));
-    registerKind('hdr-one', (d, job) => hdrOnePhoto(d.id, d.strength, job));
-    registerKind('merge', (d, job) => runMerge(d.ids, d.kind, job));
-    registerKind('cull', (d, job) => runCull(d.ids, job));
-    registerKind('smart-index', (d, job) => { smartQueued = true; return runSmartIndex(job); });
-    registerKind('consistent', (d, job) => runConsistent(d.ids, d.heroId, job));
+    // Background work: last session's queue (job kinds are defined with defineJob, beside their work).
     restoreJobs();
     developAheadLater(app.images, { restart: true });   // photos the last session didn't get to
     sweepFolders(true);

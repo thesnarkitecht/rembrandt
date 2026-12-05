@@ -8,6 +8,7 @@ import { isPaid } from './pricing.js';
 import { begin as beginProgress } from './portrait-progress.js';
 import { backendConfigured } from './config.js';
 import * as sb from './backend/supabase.js';
+import { SYNCED } from './photo-store.js';
 
 const state = {
   provider: null,       // 'lumen' | null
@@ -180,9 +181,10 @@ export function pushPhoto(rec, thumbDataUrl) {
   if (!state.available || !rec?.key) return;
   if (gate && !gate.cleared(rec)) { pass(rec).then((ok) => { if (ok) pushPhoto(rec, thumbDataUrl); }); return; }
   schedule(docId(rec.key), {
-    key: rec.key, name: rec.name, rating: rec.rating || 0, flag: rec.flag || 0,
-    edited: !!rec.edited, params: rec.params || null, updatedAt: rec.updatedAt || Date.now(),
+    // What describes the photo, and the fields its policy syncs (photo-store.js).
+    key: rec.key, name: rec.name, updatedAt: rec.updatedAt || Date.now(),
     w: rec.w || 0, h: rec.h || 0, kind: rec.kind || '', raw: !!rec.raw,
+    ...Object.fromEntries(SYNCED.map((k) => [k, rec[k] ?? null])),
     thumb: thumbDataUrl ?? rec.cloudThumb ?? null, source: rec.linked || null,
   });
 }

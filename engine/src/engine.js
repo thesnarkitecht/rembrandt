@@ -5,15 +5,16 @@
 // Intermediate results are cached by the JSON of their inputs, so moving a FINAL-only slider
 // (sharpen, vignette, grain, curves, crop) re-runs only the last pass.
 //
-// Host applications can insert their own scene-linear passes between MAIN and FINAL (for example
-// local adjustments) by assigning `engine.hostPasses = { key(p, ctx), run(engine, p, ctx, input) }`;
-// `run` returns the render target to feed into FINAL.
+// Host applications add their own passes with `engine.use(pass)` (see passes.js): source passes
+// after lens corrections (setLensProfile + p.optics) and before PRE (e.g. spot removal), host passes
+// between MAIN and FINAL (e.g. local adjustments). Each runs again only when its key changes.
 //
-// Before PRE, the source can be corrected: lens corrections (setLensProfile + p.optics) and then
-// `engine.sourcePasses = { key(p), run(engine, p, input) }` (e.g. spot removal), which returns the
-// target to use as the source. Both run once per change and are cached.
+// `engine.setResolver(fn)` turns the settings a caller passes into the settings rendered (for
+// example switched-off groups); it applies to every entry point: render, renderBefore, readPixels,
+// readPixelsAsync, probeColor and exportPixels.
 
 import { VERT, DOWN, GAUSS, BOX, RESAMPLE, BLIT, LENS, GF_STATS, GF_COEF, HAZE_DARK, HAZE_T, PRE, MAIN, FINAL } from './shaders.js';
+import { createPasses } from './passes.js';
 import { INPUT_UNIFORMS, preUniforms, mainUniforms, finalUniforms, curveIsIdentity, curveLUT, opticsLut } from './pipeline.js';
 
 export const PREVIEW_LONG = 2560;
@@ -86,8 +87,17 @@ export class Engine {
     this.stats = {};
     this.token = 0;
     this.small = null;
-    this.hostPasses = null;
+    this.passes = createPasses();
+    this.resolve = (p) => p;
+    this.bg = null;
   }
+
+  // ------------------------------------------------------------ host hooks
+
+  use(stage, pass) { this.passes.use(stage, pass); }
+  setResolver(fn) { this.resolve = fn; }
+  // The canvas colour around the photo.
+  setBackground(rgb) { this.bg = rgb; }
 
   // ------------------------------------------------------------ GL plumbing
 
@@ -453,7 +463,7 @@ export class Engine {
   baseStage(p) {
     const L = this.L, gl = this.gl;
     const lens = opticsLut(p.optics, this.lensProfile, L.w / L.h);
-    const sk = this.sourcePasses ? this.sourcePasses.key(p) : '';
+    const sk = this.passes.key('source', p);
     const key = `${lens ? lens.key : '-'}|${sk}|${L.w}x${L.h}|${this.token}`;
     if (L.baseKey === key) return key;
     let cur = null;
@@ -470,10 +480,10 @@ export class Engine {
       cur = this.tgt('lens', gl.RGBA16F, true);
       this.draw(this.P.lens, { uIn: L.src, uLut: this.lutTex, uSize: [L.w, L.h], uFill: lens.fill, uPersp: lens.persp }, cur);
     }
-    if (this.sourcePasses && sk) {
+    if (sk) {
       // Source passes work on a float copy they may change in place.
       if (!cur) { cur = this.tgt('lens', gl.RGBA16F, true); this.draw(this.P.blit, { uIn: L.src, uSize: [L.w, L.h] }, cur); }
-      cur = this.sourcePasses.run(this, p, cur) || cur;
+      cur = this.passes.run('source', this, p, undefined, cur);
     }
     L.base = cur ? cur.tex : null;
     L.baseKey = key;
@@ -568,10 +578,10 @@ export class Engine {
 
     // Host passes (local adjustments etc.)
     const ctx = { overlayId, aspect: this.fullW / this.fullH };
-    const hk = mk + '|' + (this.hostPasses ? this.hostPasses.key(p, ctx) : '');
+    const hk = mk + '|' + this.passes.key('host', p, ctx);
     if (K.host !== hk) {
       let cur = L.T.main;
-      if (this.hostPasses) cur = this.hostPasses.run(this, p, ctx, cur) || cur;
+      cur = this.passes.run('host', this, p, ctx, cur);
       if (cur.mip) {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, cur.tex);
@@ -620,7 +630,7 @@ export class Engine {
       uDither: v.float ? 0 : 1,
       uFast: v.fast ? 1 : 0,
       uOverlay: v.overlayId ? 1 : 0,
-      uBg: v.bg || [0.07, 0.075, 0.085],
+      uBg: v.bg || this.bg || [0.07, 0.075, 0.085],
       uInSize: [this.L.w, this.L.h],
       uLod: v.lod || 0,
     };
@@ -628,6 +638,7 @@ export class Engine {
 
   // Render the edited photo to the on-screen canvas. v: {toImage, toCrop, cropTest, scale, clip, overlayId, bg, scissor}
   render(p, v) {
+    p = this.resolve(p);
     if (!this.L) return false;
     const gl = this.gl;
     const out = this.process(p, v.overlayId || null);
@@ -660,9 +671,10 @@ export class Engine {
   // Renders the "before" version into a canvas-sized texture, cached until its inputs change.
   renderBefore(p, v) {
     if (!this.L) return;
+    p = this.resolve(p);
     const gl = this.gl;
     const W = this.canvas.width, H = this.canvas.height;
-    const key = JSON.stringify([p, Array.from(v.toImage), Array.from(v.toCrop), W, H, this.L.w, this.token]);
+    const key = JSON.stringify([p, Array.from(v.toImage), Array.from(v.toCrop), W, H, this.L.w, this.token, v.bg || this.bg]);
     if (this.beforeKey === key && this.before) return;
     if (!this.before || this.before.w !== W || this.before.h !== H) {
       this.free(this.before);
@@ -686,6 +698,7 @@ export class Engine {
   // The colour Point Color compares with at (u, v) of the photo (0–1, top-left origin): Oklab
   // [L, a, b], averaged over a few pixels around it.
   probeColor(p, u, v) {
+    p = this.resolve(p);
     const gl = this.gl, L = this.L;
     this.process(p, null);
     const mu = mainUniforms(p);
@@ -706,7 +719,8 @@ export class Engine {
   }
 
   // Render into an offscreen RGBA8 buffer and read it back. Rows come out top-first.
-  readPixels(p, w, h, v) {
+  readPixels(p, w, h, v) { return this.readResolved(this.resolve(p), w, h, v); }
+  readResolved(p, w, h, v) {
     const gl = this.gl;
     const out = this.process(p, null);
     const lod = out.mip ? Math.max(0, Math.log2(this.L.h / v.scale)) : 0;
@@ -742,8 +756,9 @@ export class Engine {
   // buffer and a fence, polled once a frame, so slider frames keep flowing while the histogram updates.
   // One at a time; resolves null if another started meanwhile or the browser lacks fences.
   readPixelsAsync(p, w, h, v, slot = 'histo') {
+    p = this.resolve(p);
     const gl = this.gl;
-    if (!gl.fenceSync) return Promise.resolve(this.readPixels(p, w, h, v));
+    if (!gl.fenceSync) return Promise.resolve(this.readResolved(p, w, h, v));
     const out = this.process(p, null);
     const lod = out.mip ? Math.max(0, Math.log2(this.L.h / v.scale)) : 0;
     // Each slot (the histogram, the thumbnail) has its own target, pixel buffer and turn, so one
@@ -791,6 +806,7 @@ export class Engine {
   // Small outputs render from the mip-mapped preview level; larger ones from the full-resolution level
   // at native crop size (the caller downsizes if needed). Returns {pixels, w, h}.
   async exportPixels(p, cropW, cropH, outH, mats, { float = false } = {}) {
+    p = this.resolve(p);
     const prevKind = this.L?.kind || 'preview';
     const kind = outH <= this.levelSize('preview').h * cropH ? 'preview' : 'full';
     await this.useLevel(kind);
@@ -802,7 +818,7 @@ export class Engine {
     // Host passes that spread their work over frames (Refocus) finish it in one go for an export.
     this.exporting = true;
     let px;
-    try { px = this.readPixels(p, w, h, { ...mats(w, h), scale: h / cropH, cropTest: true, float }); } finally { this.exporting = false; }
+    try { px = this.readResolved(p, w, h, { ...mats(w, h), scale: h / cropH, cropTest: true, float }); } finally { this.exporting = false; }
     if (prevKind !== kind) await this.useLevel(prevKind);
     return { pixels: px, w, h };
   }

@@ -250,14 +250,3 @@ export const lensPass = {
   },
 };
 
-// Several host passes in order.
-export function chain(...passes) {
-  return {
-    key: (p, ctx) => passes.map((x) => x.key(p, ctx)).join('#'),
-    run(engine, p, ctx, input) {
-      let cur = input;
-      for (const x of passes) if (x.key(p, ctx)) cur = x.run(engine, p, ctx, cur) || cur;
-      return cur;
-    },
-  };
-}

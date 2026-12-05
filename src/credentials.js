@@ -4,7 +4,7 @@
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
 import { isMobileApp } from './platform.js';
 import { describe, recipeOf } from './recipe.js';
-import { nativeSign } from './loader.js';
+import { nativeSign } from './pixel-channel.js';
 
 export const credentialsSupported = () => !!globalThis.__TAURI_INTERNALS__ && !isMobileApp;
 

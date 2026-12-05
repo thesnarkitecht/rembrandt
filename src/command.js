@@ -401,11 +401,8 @@ export function createCommandBar(app, mount = null) {
   // with Undo.
   function keep(q, it) {
     const was = app.params;
-    app.params = it.next;
     app.preview = null;
-    app.commit();
-    app.rebuildPanel();
-    app.aiEnsure();
+    app.replaceEdit(it.next);
     studio.record(q, it.labels?.length ? it.labels.join(' · ') : 'Done', was, app.params);
   }
 
@@ -471,13 +468,8 @@ export function createCommandBar(app, mount = null) {
     else { app.preview = r?.preview || null; app.requestRender(); }
   }
   function apply(next) {
-    const was = app.params;
-    app.params = next;
     app.preview = null;
-    app.commit();
-    app.refreshPanel();
-    app.aiEnsure();
-    app.developFX?.play({ params: was, hold: new Promise((r) => setTimeout(r, 140)), minHold: 140 });
+    app.replaceEdit(next, { panel: 'refresh', animate: true });
   }
   function goTo(c) {
     app.setTool(c.tool);

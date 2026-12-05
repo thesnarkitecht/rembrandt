@@ -17,12 +17,12 @@ No account needed, no subscription, no “we’ve updated our terms” emails.</
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/studio.jpg" alt="Rembrandt, in dots, making the edits you asked for while the sliders move"></td>
+    <td width="33%"><img src="docs/screenshots/studio.jpg" alt="Edit with words: the edits you asked for, made while the sliders move"></td>
     <td width="33%"><img src="docs/screenshots/touch.jpg" alt="Dragging on the photo to change the tone under the pointer"></td>
     <td width="33%"><img src="docs/screenshots/super-resolution.jpg" alt="Super Resolution: an ordinary 4x enlargement next to Super Resolution 4x"></td>
   </tr>
   <tr>
-    <td align="center"><sub><b>Ask</b>: “golden hour, shadows +25”, and watch Rembrandt paint it</sub></td>
+    <td align="center"><sub><b>Ask</b>: “golden hour, shadows +25”, and see it on the photo as you type</sub></td>
     <td align="center"><sub><b>Touch</b>: drag on the photo to change that tone or colour</sub></td>
     <td align="center"><sub><b>Super Resolution</b>: 2× and 4× on your GPU</sub></td>
   </tr>
@@ -81,8 +81,8 @@ checks it against the published SHA-256 sums, and restarts the server.
 
 - **Ask in words**: type “warmer and a bit brighter”, “down exposure by ten points”, “shadows +25”
   or “paste the edits from the previous photo” (Ctrl/⌘ K), or say it: press the microphone in the
-  side panel and say “bring lens blur down”. A small Rembrandt in dots thinks it over,
-  then makes each change while you watch the sliders move. It understands everyday phrasing too
+  side panel and say “bring lens blur down”. The edit shows on the photo as you type; Enter keeps it,
+  and the box lists what moved, with Undo. It understands everyday phrasing too
   (“the sky is too white”, “it looks too yellow”, “start over”) through
   [Needle 3](https://huggingface.co/Cactus-Compute/needle3), a 36 MB language model that runs on your
   device; exact requests like “shadows +25” never need it, and with AI off the words still work.
@@ -104,7 +104,8 @@ checks it against the published SHA-256 sums, and restarts the server.
 - **AI Denoise**: clean high-ISO shots into a new DNG with the same edits, on the GPU.
 - **Background work that stays out of the way**: AI Denoise, Super Resolution and merges run in small
   GPU slices that pause while you edit, or when you're away, or overnight in a night window you set
-  (Settings › Performance). The queue survives restarts.
+  (Settings › Performance). Queued jobs survive a restart, except Super Resolution, which works
+  from the photo as it was open.
 - **Merge**: HDR from brackets, panoramas and focus stacks, each to a RAW-like DNG. **HDR from one
   photo** makes darker and brighter exposures of a single shot and blends each where it looks best,
   so shadows open and highlights hold without a tripod or brackets.
@@ -158,7 +159,8 @@ checks it against the published SHA-256 sums, and restarts the server.
   On-device (CLIP, a 155 MB model downloaded once when you turn it on in Preferences); photos and
   searches never leave your computer.
 - **Library**: albums, ratings, flags, colour labels, keywords, virtual copies, search, Find similar,
-  sorting, keyboard shortcuts (or Lightroom's), one-click delete with Undo.
+  sorting, keyboard shortcuts (or Lightroom's), one-click delete with Undo. Photos opened from other
+  apps (Open With, Photo Mechanic's “Edit in…”) go straight to the editor.
 - **Batch**: copy and paste edits to hundreds of photos, batch export, and presets that fit each
   photo's exposure. Imports Lightroom presets (.xmp, .lrtemplate and zip packs). Watch a folder to
   apply a preset and album to new photos as they arrive.
@@ -192,7 +194,7 @@ checks it against the published SHA-256 sums, and restarts the server.
 | **Cost** | Free, no account. There is no Rembrandt Cloud or sync service yet. |
 | **Runs on** | macOS, Windows and Linux, or self-hosted and used in any browser. |
 | **Coming from Lightroom** | Imports your catalog (edits, keywords, collections) and your presets (.xmp and .lrtemplate). |
-| **Not here yet** | Print, Book, Slideshow and Map modules, tethered capture, plugins. |
+| **Not here yet** | Print, Book, Slideshow and Map modules, tethered capture on Windows, plugins. |
 | **Licence** | GPL-3.0-or-later. Free to use, study, change and share. |
 | **Found a bug?** | [Open an issue](https://github.com/thesnarkitecht/rembrandt/issues/new/choose) with your version (Settings › About) and how to make it happen. Please don't send photos to be edited. |
 
@@ -201,8 +203,8 @@ checks it against the published SHA-256 sums, and restarts the server.
 - **Lightroom**: the everyday editing and library work is here: RAW development, masks (including AI
   subject, depth and object), healing, presets, lens corrections, HDR and panorama merges,
   denoise, batch editing, and catalog import. Not here yet: Print, Book, Slideshow, Web and Map
-  modules, face recognition, Adobe's camera profiles, tethered capture (a watched folder covers most
-  tethering apps), and a plugin ecosystem.
+  modules, face recognition, Adobe's camera profiles, tethered capture on Windows (a watched folder
+  covers most tethering apps), and a plugin ecosystem.
 - **darktable**: Rembrandt borrows darktable's central idea, a *scene-referred* pipeline (edits work
   on linear light before a tone curve maps it to the screen), which is why highlights recover cleanly.
   darktable has far more modules and control; Rembrandt aims to be usable in five minutes, with fewer,
@@ -227,7 +229,8 @@ If Rembrandt disappeared tomorrow, your library and your edits would still be yo
 
 ## How it's built
 
-JavaScript with WebGL2 and WebGPU shaders for the editing engine and on-device AI, in a Rust
+Plain JavaScript modules with no build step, WebGL2 and WebGPU shaders for the editing engine and
+on-device AI, in a Rust
 ([Tauri](https://tauri.app)) desktop app. RAW files are decoded by [LibRaw](https://www.libraw.org):
 in the desktop apps natively (C++ built for Apple Silicon, x86-64 and ARM), with the conversion for the
 GPU spread over every core; in browsers as WebAssembly. Both give the same pixels. Every release is built by GitHub Actions from this repository, with
@@ -254,6 +257,7 @@ Rembrandt is free and stays free. Star the repo, tell a photographer,
 ```sh
 npm ci && npx http-server -c-1 .   # web app
 npm run tauri dev                  # desktop app (Rust + Tauri prerequisites)
+npm run check && npm test          # module check and unit tests (Node 22+)
 ```
 
 Details in [docs/building.md](docs/building.md). Contributions welcome: [CONTRIBUTING.md](CONTRIBUTING.md).

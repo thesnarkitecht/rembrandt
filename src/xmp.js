@@ -1,8 +1,9 @@
 // Adobe XMP interchange: reads Lightroom / Camera Raw develop settings (crs:*) into our edit
 // settings, and writes XMP sidecars Lightroom can read. Our full settings (masks, AI) ride along in
 // our own namespace; a digest of the crs values tells us whether another app changed them since.
-import { clamp, deepMerge } from './util.js';
+import { clamp } from './util.js';
 import { defaultParams, defaultGeometry } from './params.js';
+import { hydrate } from './edit.js';
 import { fitCrop } from './geometry.js';
 import { BRAND } from './brand.js';
 
@@ -183,7 +184,7 @@ export function readXmpSettings(text, aspect) {
   if (!x) return null;
   let params = null, source = null;
   if (x.ours && x.digest && x.digest === crsDigest(x.crs)) {
-    params = deepMerge(defaultParams(aspect), x.ours);
+    params = hydrate({ v: 1, ...x.ours }, aspect);
     source = 'ours';
   } else if (hasDevelop(x.crs)) {
     params = crsToParams(x.crs, aspect);
