@@ -1,0 +1,48 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Frame budget: reference</title>
+<link rel="stylesheet" href="../assets/course.css">
+<body>
+<div class="kicker">Reference · Speed</div>
+<h1>The frame budget</h1>
+<p class="lede">What a smooth slider drag has to fit into, and the levers Rembrandt pulls to fit.</p>
+
+<h2>Budgets</h2>
+<table>
+<tr><th>What</th><th class="num">Budget</th><th>Source</th></tr>
+<tr><td>One frame at 60 Hz</td><td class="num">16.66 ms</td><td><a href="https://web.dev/articles/rendering-performance">web.dev</a></td></tr>
+<tr><td>Your work in that frame</td><td class="num">≈ 10 ms</td><td><a href="https://web.dev/articles/rail">RAIL</a></td></tr>
+<tr><td>Feels like an instant response</td><td class="num">100 ms</td><td><a href="https://web.dev/articles/rail">RAIL</a></td></tr>
+<tr><td>Rembrandt: full-quality frame at the working size</td><td class="num">≤ 90 ms</td><td><code>src/main.js</code> autoPreviewLong</td></tr>
+<tr><td>Rembrandt: drag frame (half the working size)</td><td class="num">≤ 25 ms</td><td>same</td></tr>
+<tr><td>Rembrandt: drag gaps that turn on draft frames</td><td class="num">median &gt; 22 ms</td><td><code>src/main.js</code> DRAFT_SLOW</td></tr>
+</table>
+
+<h2>Pixels scale with the square</h2>
+<p>Half the width and height is a <b>quarter</b> of the pixels. A 3:2 photo whose long edge is <i>L</i> has <i>L</i>² ÷ 1.5 pixels.</p>
+<table>
+<tr><th>Long edge</th><th class="num">Megapixels</th><th class="num">At half size</th><th class="num">Fastest GPU it needs</th></tr>
+<tr><td>2560</td><td class="num">4.37</td><td class="num">1.09</td><td class="num">≤ 20.6 ms/MP</td></tr>
+<tr><td>1920</td><td class="num">2.46</td><td class="num">0.61</td><td class="num">≤ 36.6 ms/MP</td></tr>
+<tr><td>1600</td><td class="num">1.71</td><td class="num">0.43</td><td class="num">≤ 52.7 ms/MP</td></tr>
+<tr><td>1280</td><td class="num">1.09</td><td class="num">0.27</td><td class="num">any (the fallback)</td></tr>
+</table>
+<p class="sidenote">The last column is 90 ms ÷ megapixels. The 25 ms drag rule never decides: a quarter of a frame that fits in 90 ms takes at most 22.5 ms.</p>
+
+<h2>Rembrandt's levers</h2>
+<table>
+<tr><th>Lever</th><th>What it does</th></tr>
+<tr><td>Working size</td><td>Timed once per graphics card (<code>engine.benchmark()</code>, ms per megapixel), remembered; picks 2560, 1920, 1600 or 1280 px.</td></tr>
+<tr><td>Draft frames</td><td>While dragging on a slow computer: 0.5 × the size on high-DPI screens (25 % of the pixels), 0.7 × elsewhere (49 %). Sharp again on release; tries full size again after 30 s.</td></tr>
+<tr><td>Fast path</td><td><code>fast: true</code> while sliding: cheaper versions of the costly steps.</td></tr>
+<tr><td>Quiet histogram</td><td>Not recomputed mid-drag: reading pixels back to the CPU stalls (<a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices">MDN</a>).</td></tr>
+<tr><td>Two-step RAW develop</td><td>Half size first (editing starts), full size after 1.5 s open and 2 s after the last slider move.</td></tr>
+</table>
+
+<h2>Web views (Tauri)</h2>
+<table>
+<tr><th>System</th><th>Engine</th></tr>
+<tr><td>Windows</td><td>WebView2 (Chromium)</td></tr>
+<tr><td>macOS</td><td>WKWebView (WebKit); old macOS gets no WebKit updates</td></tr>
+<tr><td>Linux</td><td>webkit2gtk (WebKit), version set by the distro</td></tr>
+</table>
+<p class="sidenote">Source: <a href="https://v2.tauri.app/reference/webview-versions/">Tauri webview versions</a>.</p>
+</body></html>
