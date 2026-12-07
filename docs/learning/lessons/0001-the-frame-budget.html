@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>1 · The frame budget</title>
+<link rel="stylesheet" href="../assets/course.css">
+<body>
+<nav class="course">Lesson 1 · <a href="../reference/frame-budget.html">Reference: the frame budget</a></nav>
+<div class="kicker">Speed · 10 minutes</div>
+<h1>The frame budget</h1>
+<p class="lede">A slider feels smooth when each new frame is ready before the screen wants the next one. Every speed decision in Rembrandt follows from that one deadline.</p>
+
+<h2>The deadline</h2>
+<p>Most screens refresh 60 times a second, so a new frame is due every <b>16.66 ms</b>. The browser needs some of that for itself: your work has about <b>10 ms</b> (<a href="https://web.dev/articles/rendering-performance">web.dev, “Rendering performance”</a>; <a href="https://web.dev/articles/rail">RAIL</a>). Miss it and the frame comes a refresh later: the drag stutters.</p>
+<p>In a photo editor almost all that work is the GPU running the edit over every pixel. So frame time is roughly</p>
+<pre><code>frame time ≈ (time per megapixel on this GPU) × (megapixels drawn)</code></pre>
+<p>You can't change the first factor on someone's laptop. You <i>can</i> change the second.</p>
+
+<h2>Pixels go with the square</h2>
+<p>Draw at half the width and half the height and you draw a <b>quarter</b> of the pixels, so the frame costs about a quarter as much. That's the lever Rembrandt pulls, in two places in <code>src/main.js</code>:</p>
+<ul>
+<li><b>Working size.</b> On first launch Rembrandt times your graphics card once (<code>engine.benchmark()</code>, in ms per megapixel) and picks the largest of 2560, 1920, 1600 and 1280 px whose full-quality frame takes at most 90 ms and whose half-size frame at most 25 ms (<code>autoPreviewLong</code>).</li>
+<li><b>Draft frames.</b> If a drag still runs slow (the median gap between frames is over 22 ms), it draws at 0.5× on high-DPI screens or 0.7× elsewhere until you let go (<code>draftFactor</code>).</li>
+</ul>
+<p class="sidenote">darktable takes a different route to the same end: while you edit it renders only the part of the image visible on screen, and the whole image at full quality when you export (<a href="https://docs.darktable.org/usermanual/development/en/darkroom/pixelpipe/the-pixelpipe-and-module-order/">darktable manual</a>).</p>
+
+<h2>Check yourself</h2>
+<div class="q" data-answer="1" data-why="1000 ms ÷ 60 = 16.66 ms, and the browser keeps about 6 ms of that for itself.">
+<p>1. On a 60 Hz screen, how much time does each frame get?</p>
+<button>about 33 milliseconds per frame</button><button>about 17 milliseconds per frame</button><button>about 100 milliseconds per frame</button></div>
+
+<div class="q" data-answer="2" data-why="Both sides halve: ½ × ½ = ¼. A 0.5× draft on a high-DPI screen draws 25 % of the pixels.">
+<p>2. Rembrandt drafts at 0.5× the width and height. How many pixels does it draw?</p>
+<button>one half of the pixels</button><button>three quarters of the pixels</button><button>one quarter of the pixels</button></div>
+
+<h2>Practice: pick the working size</h2>
+<p>A 3:2 photo with long edge <i>L</i> has <i>L</i>² ÷ 1.5 pixels. For the graphics card below, choose the size Rembrandt picks. Work it out before you check.</p>
+<div class="box calc" id="calc">
+<p>This graphics card takes <b id="speed"></b> ms per megapixel.</p>
+<select id="pick"><option value="">Working size…</option><option>2560</option><option>1920</option><option>1600</option><option>1280</option></select>
+<button id="check">Check</button> <button id="next">Another card</button>
+<div class="out" id="out"></div>
+</div>
+
+<div class="q" data-answer="0" data-why="A half-size frame is a quarter of the full one: if the full frame fits in 90 ms, the half-size one takes at most 22.5 ms, under 25. Only the 90 ms rule ever decides.">
+<p>3. Try a few cards. Which rule decides the size every time?</p>
+<button>the 90 ms full-quality rule</button><button>the 25 ms half-size rule</button><button>each decides on some cards</button></div>
+
+<h2>Try it on your computer</h2>
+<p>Open Rembrandt in a browser, open the developer console, and load a photo. Rembrandt logs a line like <code>Graphics: …, 12.3 ms per megapixel: working size 2560 px</code>. Predict the size from the speed before you read it. Then press <kbd>Ctrl/⌘ + Alt/⌥ + Shift + P</kbd>, drag a slider for a few seconds, and paste the copied performance report somewhere to look at. Next lesson, we read it.</p>
+
+<div class="source">
+<p><b>Read next:</b> <a href="https://web.dev/articles/rendering-performance">“Rendering performance”</a> on web.dev: the frame deadline, from the people who build Chrome. Five minutes.</p>
+<p class="ask">Anything unclear, or want to go deeper on one part? Ask me: I'm your teacher for this, and I can trace any of it through Rembrandt's code with you.</p>
+</div>
+<script>
+const sizes = [2560, 1920, 1600, 1280];
+const mp = (l) => l * l / 1.5 / 1e6;
+const picks = (s) => sizes.find((l) => s * mp(l) <= 90 && s * mp(l / 2) <= 25) || 1280;
+const speeds = [6, 14, 19, 24, 31, 40, 48, 70, 140];
+let speed;
+const $ = (id) => document.getElementById(id);
+function next() { speed = speeds[Math.floor(Math.random() * speeds.length)]; $('speed').textContent = speed; $('pick').value = ''; $('out').textContent = ''; }
+$('next').onclick = next;
+$('check').onclick = () => {
+  const want = picks(speed), got = +$('pick').value;
+  if (!got) { $('out').textContent = 'Choose a size first.'; return; }
+  const lines = sizes.map((l) => `${l}: ${speed} × ${mp(l).toFixed(2)} MP = ${Math.round(speed * mp(l))} ms`).join(' · ');
+  $('out').innerHTML = (got === want ? '<b style="color:var(--ok)">Right.</b> ' : `<b style="color:var(--bad)">Not quite: ${want} px.</b> `) + `<br><small>${lines}. The largest at or under 90 ms wins; 1280 if none is.</small>`;
+};
+next();
+</script>
+<script src="../assets/quiz.js"></script>
+</body></html>
