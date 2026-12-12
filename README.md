@@ -114,9 +114,11 @@ checks it against the published SHA-256 sums, and restarts the server.
   Shadows, Whites, Blacks) are broad, overlapping zones fitted to how Lightroom's move each tone, so
   adjustments blend into the light around them, without halos, banding or hue shifts. A 24 MP RAW is
   ready to edit in a second or two (half size first, full size in the background), and going back to
-  one you just had open is instant. Two profiles of our own: **Rembrandt Standard** (neutral, matched
-  to Camera Raw) and **Rembrandt Color** (the default: a little more contrast, richer reds and
-  yellows, calmer greens), or **Match my camera** for your camera's own look.
+  one you just had open is instant. RAWs open in **Camera Matching**: every RAW carries the JPEG
+  the camera made of the shot, and Rembrandt fits its rendering to it (tone curve, colour cast, and
+  saturation by brightness and by hue), so a RAW looks like the camera's own picture to start from.
+  Or our own profiles: **Rembrandt Standard** (neutral, matched to Camera Raw) and **Rembrandt
+  Color** (a little more contrast, richer reds and yellows, calmer greens).
 - **Your workspace**: hide the tools and panel sections you don't use (Settings › Workspace), and
   turn AI off altogether: its tools disappear and no model is downloaded or run.
 - **Made for old computers too**: Rembrandt times your graphics card once and picks a working size it

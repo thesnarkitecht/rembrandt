@@ -9,6 +9,7 @@
 //   decode(photo, opts),                 // → { src, sample, aspect, camKey, meta, bitmap?, linear? }
 //   stats(sample),                       // scene statistics, as the viewer computes them
 //   lens(photo, decoded),                // → lens profile: built-in, else Lensfun, else null
+//   photoLook(photo),                    // → the photo's Camera Matching look, or null
 //   prepare(work, params),               // AI, faces and background for these settings
 //   mats(params, aspect, w, h),          // output matrices for readPixels
 // }
@@ -32,6 +33,7 @@ export function createDeveloper(deps) {
       const d = await deps.decode(photo, opts);
       await engine.setImage(d.src, d.sample ? deps.stats(d.sample) : {});
       engine.camKey = opts.quick ? null : d.camKey;
+      engine.photoLook = opts.quick ? null : deps.photoLook?.(photo) || null;
       engine.setLensProfile(opts.quick ? null : await deps.lens(photo, d));
       const work = { photo, decoded: d, ai: photo.ai };
       let closed = false;

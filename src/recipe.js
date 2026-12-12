@@ -48,6 +48,7 @@ export function describe(s) {
   }
   if (s.bw) out.push('Black & white');
   if (s.profile === 'standard') out.push('Profile: Rembrandt Standard');
+  if (s.profile === 'color') out.push('Profile: Rembrandt Color');
   if (s.curve && !['master', 'r', 'g', 'b'].every((c) => isIdent(s.curve[c] || [[0, 0], [1, 1]]))) out.push('Tone curve');
   if (s.hsl) {
     const parts = [];

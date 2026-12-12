@@ -83,6 +83,10 @@ const isIdentityCurve = (pts) => !pts || (pts.length === 2 && pts[0][0] === 0 &&
 export function crsToParams(crs, aspect = 1.5) {
   const p = defaultParams(aspect);
   const n = (k, d = 0) => (has(crs, k) ? num(crs[k], d) : d);
+  // Lightroom's own profiles: its "Camera …" ones follow the camera's JPEG, like Camera Matching; edits
+  // made on Adobe Color (Lightroom's default) or another Adobe profile sit best on Rembrandt Color.
+  if (has(crs, 'CameraProfile')) p.profile = /^Camera\b/i.test(String(crs.CameraProfile)) ? 'camera' : /^Adobe Standard$/i.test(String(crs.CameraProfile)) ? 'standard' : 'color';
+  else if (has(crs, 'ProcessVersion')) p.profile = 'color';
   const s100 = (k) => clamp(Math.round(n(k)), -100, 100);
 
   p.exposure = clamp(n('Exposure2012', n('Exposure')), -5, 5);
@@ -166,7 +170,7 @@ const UNTRANSLATED = [
   ['Masks and local adjustments', (c) => ['MaskGroupBasedCorrections', 'PaintBasedCorrections', 'GradientBasedCorrections', 'CircularGradientBasedCorrections'].some((k) => Array.isArray(c[k]) ? c[k].length : c[k] && typeof c[k] === 'object' && Object.keys(c[k]).length)],
   ['Spot removal', (c) => Array.isArray(c.RetouchAreas) ? c.RetouchAreas.length : !!(c.RetouchAreas && Object.keys(c.RetouchAreas).length) || !!c.RetouchInfo],
   ['Upright and Transform', (c) => (c.PerspectiveUpright && c.PerspectiveUpright !== 0) || ['PerspectiveVertical', 'PerspectiveHorizontal', 'PerspectiveRotate', 'PerspectiveScale', 'PerspectiveAspect'].some((k) => num(c[k]))],
-  ['Profiles and creative looks', (c) => !!(c.Look && (c.Look.Name || c.Look.name)) || (c.CameraProfile && !/^Adobe (Standard|Color)$/i.test(c.CameraProfile))],
+  ['Profiles and creative looks', (c) => !!(c.Look && (c.Look.Name || c.Look.name)) || (c.CameraProfile && !/^(Adobe (Standard|Color)|Camera\b.*)$/i.test(c.CameraProfile))],
   ['Calibration', (c) => ['RedHue', 'RedSaturation', 'GreenHue', 'GreenSaturation', 'BlueHue', 'BlueSaturation', 'ShadowTint'].some((k) => num(c[k]))],
   ['Lens profile corrections', (c) => num(c.LensProfileEnable) === 1],
   ['Defringe and chromatic aberration', (c) => num(c.AutoLateralCA) === 1 || ['DefringePurpleAmount', 'DefringeGreenAmount'].some((k) => num(c[k]))],

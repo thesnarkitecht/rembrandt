@@ -37,7 +37,7 @@ import { buildLibrary } from './library.js';
 import { ring, fmtBytes } from './ring.js';
 import { openShare } from './share.js';
 import { paintAvatar, prefs, savePrefs } from './account.js';
-import { cameraKey, learnCamera } from './camera-match.js';
+import { cameraKey, learnCamera, fitPhoto, blendLooks } from './camera-match.js';
 import { measure as measureLook, matchTo } from './consistent.js';
 import { features as styleFeatures, predict as predictStyle, nested as nestedSettings, TONE as STYLE_TONE, LOOK as STYLE_LOOK, MIN_EXAMPLES } from './style.js';
 import { buildAccountPage } from './account-page.js';
@@ -1446,7 +1446,7 @@ app.cameraMatch = {
         const s = await developer.open({ raw: true }, { file: f, rawOpts: { half: 1, background: true, long: 800 } });
         try {
           if (s.camKey !== key) return null;
-          const p = defaultParams(s.aspect), w = 640, h = Math.round(w / s.aspect);
+          const p = { ...defaultParams(s.aspect), profile: 'color' }, w = 640, h = Math.round(w / s.aspect);
           return { data: await s.render(p, w, h), w, h };
         } finally { s.close(); }
       };
@@ -1495,6 +1495,47 @@ function autoPreviewLong(engine) {
 // are then learned again.
 const RAW_BASE = 2;
 const camLook = (key) => { const l = key && prefs.cameraLooks?.[key]; return l && (l.base || 1) === RAW_BASE ? l : null; };
+const photoLookOf = (e) => (e?.camLook && e.camLook.base === RAW_BASE ? e.camLook.look : null);
+
+// Camera Matching: once a RAW has developed, Rembrandt's rendering of it (Rembrandt Color, no edits)
+// is compared with the JPEG the camera made of the same shot, and the difference (tone curve,
+// saturation and hue per colour) is kept with the photo. Each fit also builds up the camera's own look
+// for photos whose file has no JPEG big enough. Once per photo; a few hundred milliseconds.
+async function matchCameraJpeg(e) {
+  if (!e?.raw || photoLookOf(e) || e.camLookTried) return;
+  e.camLookTried = true;
+  let bm = null;
+  try {
+    const f = e.file || await originalFile(e);
+    bm = f && (await decodeCameraJpeg(f, 640))?.bitmap;
+    if (!bm || app.images[app.cur] !== e || !app.img) return;
+    const p = { ...defaultParams(app.img.aspect), profile: 'color' };
+    const img = await app.renderSmallAsync(p, 640, 'camera');
+    if (!img || app.images[app.cur] !== e) return;
+    const r = fitPhoto({ data: img.data, w: img.width, h: img.height }, bm);
+    if (!r) return;
+    e.camLook = { ...r, base: RAW_BASE };
+    photos.update(e, { camLook: e.camLook }).catch(() => {});
+    rememberCameraLook(cameraKey(e.linear?.meta || e.meta), r);
+    perf.mark('camera-match', { before: r.err[0], after: r.err[1] });
+    if (app.images[app.cur] === e) {
+      app.engine.photoLook = r.look;
+      if (app.params?.profile === 'camera') { app.requestRender(); saveThumb(); }
+      app.refreshPanel();
+    }
+  } catch (err) { console.warn('camera matching', err); } finally { bm?.close?.(); }
+}
+// The camera's look: an average over its last dozen photos. One learned by hand (Match my camera)
+// is kept as it is.
+function rememberCameraLook(key, r) {
+  if (!key) return;
+  const cur = camLook(key);
+  if (cur && !cur.auto) return;
+  const n0 = cur ? Math.min(cur.photos || 1, 11) : 0;
+  const look = n0 ? blendLooks(cur.look, n0, r.look, 1) : r.look;
+  prefs.cameraLooks = { ...prefs.cameraLooks, [key]: { look, photos: n0 + 1, err: r.err, at: Date.now(), base: RAW_BASE, auto: true } };
+  savePrefs();
+}
 
 // Developed RAWs of photos you just left stay in memory, within a budget, so going back to one is
 // instant instead of another decode (seconds on an old CPU). The oldest go first; a quarter of the
@@ -1586,6 +1627,7 @@ async function applySourceNow(e) {
   await app.engine.setImage(lin ? { kind: 'linear', data: lin.data, w, h, gain: lin.gain } : { kind: 'display', bitmap: e.bitmap }, e.stats);
   const camKey = lin ? cameraKey(lin.meta || e.meta) : null;
   if (camKey !== app.engine.camKey) { app.engine.camKey = camKey; app.refreshPanel?.(); }
+  app.engine.photoLook = lin ? photoLookOf(e) : null;
   app.engine.setLensProfile(e.lensProfile);
   // Built-in lens corrections are read once per photo, straight from the RAW file.
   if (e.raw && e.lensProfile === undefined) {
@@ -1687,6 +1729,7 @@ function developRaw(e, { now = false } = {}) {
       e.linear = lin;
       await applySource(e);
       app.requestRender();
+      if (half) matchCameraJpeg(e);
       if (half) {
         saveThumb();
         if (!lin.meta.timing?.cached) app.toast(`RAW developed with LibRaw in ${(lin.meta.decodeMs / 1000).toFixed(1)} s`);
@@ -2778,6 +2821,7 @@ const developer = createDeveloper({
     };
   },
   stats: computeStats,
+  photoLook: (e) => photoLookOf(e),
   // Built-in lens corrections from the RAW, else Lensfun once the lens is known.
   async lens(e, d) {
     if (!d.linear) return e.lensProfile || null;
@@ -2800,8 +2844,10 @@ const developer = createDeveloper({
 let canvasBg = [0.08, 0.08, 0.09];
 // `camKey`: the camera of the photo on the engine; its learned look (Match my camera) is applied
 // when the photo has it on.
+// Camera Matching (the default profile for RAWs) uses the photo's own look, fitted to its camera JPEG,
+// and until that's ready (or when the file's JPEG is too small) the camera's, from photos fitted before.
 const withCam = (eng, p) => {
-  const look = p?.cameraLook && camLook(eng.camKey)?.look;
+  const look = p?.cameraLook ? camLook(eng.camKey)?.look : p?.profile === 'camera' ? (eng.photoLook || camLook(eng.camKey)?.look) : null;
   return look ? { ...p, _camLook: look } : p;
 };
 // Looks (looks.js): a built-in look's table is made the first time it's used; an imported .cube

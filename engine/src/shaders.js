@@ -488,7 +488,8 @@ uniform int uProfile;
 uniform int uLutOn;
 uniform highp sampler3D uLut;
 uniform float uLutN, uLutAmt;
-uniform float uCamL[17], uCamGain[8], uCamShift[8];
+uniform float uCamL[17], uCamCL[17], uCamGain[8], uCamShift[8];
+uniform vec2 uCamCast;   // a colour offset over the whole picture (Oklab a, b), before the bands
 in vec2 vUv; out vec4 o;
 
 vec3 at(vec2 uv) { return textureLod(uIn, uv, uLod).rgb; }
@@ -497,10 +498,11 @@ vec3 at(vec2 uv) { return textureLod(uIn, uv, uLod).rgb; }
 // hue per Oklab hue band, linear between band centres. On display-linear Rec.2020.
 vec3 cameraLook(vec3 disp) {
   vec3 lab = oklab(max(disp, 0.0));
+  lab.yz += uCamCast;
   float x = clamp(lab.x, 0.0, 1.0) * 16.0;
   int j = min(15, int(floor(x)));
   float L = mix(uCamL[j], uCamL[j + 1], x - float(j));
-  float C = length(lab.yz);
+  float C = length(lab.yz) * mix(uCamCL[j], uCamCL[j + 1], x - float(j));
   if (C < 1e-6) return unOklab(vec3(L, lab.yz));
   float h = atan(lab.z, lab.y);
   float t = (h + PI) / (2.0 * PI / 8.0) - 0.5, k0 = floor(t), f = t - k0;

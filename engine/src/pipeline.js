@@ -130,8 +130,9 @@ export function finalUniforms(p, fullW, fullH, workH, sceneSource) {
     uFullSize: [fullW, fullH],
     uCropAspect: p.geometry ? p.geometry.crop.w / p.geometry.crop.h : fullW / fullH,
     // The learned camera look (Match my camera), RAWs only; `_camLook` is set by the app.
-    ...(sceneSource && p._camLook ? { uCamOn: 1, uCamL: p._camLook.L, uCamGain: p._camLook.gain, uCamShift: p._camLook.shift } : { uCamOn: 0 }),
-    // The profile (RAWs): Rembrandt Color unless Standard is chosen; Match my camera takes its place.
+    ...(sceneSource && p._camLook ? { uCamOn: 1, uCamL: p._camLook.L, uCamCL: p._camLook.cL || Array(17).fill(1), uCamCast: p._camLook.cast || [0, 0], uCamGain: p._camLook.gain, uCamShift: p._camLook.shift } : { uCamOn: 0 }),
+    // The profile (RAWs): Rembrandt Color unless Standard is chosen (Camera Matching is Rembrandt Color
+    // with the camera's look on top, through `_camLook`).
     uProfile: sceneSource && p.profile !== 'standard' ? 1 : 0,
   };
 }

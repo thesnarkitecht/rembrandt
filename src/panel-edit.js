@@ -82,7 +82,10 @@ export function buildEditPanel(app) {
     const cm = app.cameraMatch, key = cm?.key();
     const pick = (v) => { app.params.profile = v; app.params.cameraLook = false; app.requestRender(); app.commit(); app.refreshPanel(); };
     popMenu(e.currentTarget, [
-      { label: PROFILES.color, checked: app.params.profile !== 'standard' && !app.params.cameraLook, onClick: () => pick('color') },
+      { head: 'Profile' },
+      // Camera Matching: what the camera's own JPEG of this shot looks like (fitted when it develops).
+      { label: PROFILES.camera, checked: app.params.profile === 'camera' && !app.params.cameraLook, onClick: () => pick('camera') },
+      { label: PROFILES.color, checked: app.params.profile === 'color' && !app.params.cameraLook, onClick: () => pick('color') },
       { label: PROFILES.standard, checked: app.params.profile === 'standard' && !app.params.cameraLook, onClick: () => pick('standard') },
       ...(key ? [{ sep: true }, { label: `Match my ${key}`, checked: !!app.params.cameraLook, onClick: () => {
         if (!cm.info()) { cm.learn(); return; }
@@ -94,7 +97,7 @@ export function buildEditPanel(app) {
   const profRow = el('div', { class: 'profile-row' }, el('span', { class: 'profile-label' }, 'Profile'), profBtn);
   reg.push({ refresh: () => {
     profRow.hidden = !app.images[app.cur]?.raw;
-    profBtn.firstChild.textContent = app.params.cameraLook && app.cameraMatch?.info() ? `Match my ${app.cameraMatch.key()}` : PROFILES[app.params.profile === 'standard' ? 'standard' : 'color'];
+    profBtn.firstChild.textContent = app.params.cameraLook && app.cameraMatch?.info() ? `Match my ${app.cameraMatch.key()}` : PROFILES[PROFILES[app.params.profile] ? app.params.profile : 'color'];
   } });
 
   // --- light
