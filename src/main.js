@@ -80,7 +80,7 @@ import { expandFrame, EXPANDS } from './expand.js';
 import { readExif } from './exif.js';
 import { addJob, defineJob, enqueue, breathe, whenQuiet, restoreJobs, trackActivity } from './jobs.js';
 import { mountJobs } from './jobs-ui.js';
-import { mountWelcome, openPrivacyCheck } from './welcome.js';
+import { mountWelcome, openPrivacyCheck, HERE } from './welcome.js';
 import { denoiseStrength } from './ai/panel-sr.js';
 import { signature, similarity, THRESHOLD as SIMILAR_THRESHOLD, MAX_RESULTS as SIMILAR_MAX } from './similar.js';
 import { estimateAirlight } from '../engine/src/pipeline.js';
@@ -1432,7 +1432,7 @@ function autoPreviewLong(engine) {
   // Drawing on the CPU (no graphics driver for the browser or the system's web view): everything is
   // many times slower, so say so once.
   if (/llvmpipe|softpipe|swiftshader|basic render|software/i.test(gpu)) {
-    setTimeout(() => app.toast('This computer is drawing without its graphics card, so editing is slow. Updating the graphics driver usually fixes it.', { ms: 10000 }), 2500);
+    setTimeout(() => app.toast('Drawing without the graphics card, so editing is slow. Updating its driver usually fixes it.', { ms: 6000 }), 2500);
   }
   return pick;
 }
@@ -1543,17 +1543,17 @@ function computeStats(sample) {
 }
 
 const fmtShutter = (t) => (t >= 1 ? `${+t.toFixed(1)} s` : `1/${Math.round(1 / t)} s`);
+// Two short lines under the histogram: the camera, then how the shot was taken (which one line cut off).
 function describe(e, w, h) {
-  const m = e.meta;
-  const parts = [`${w} × ${h}`, e.kind || ''];
+  const m = e.meta, shot = [];
+  const parts = [m?.model ? [m.make, m.model].filter(Boolean).join(' ') : '', `${w} × ${h}`, e.kind || ''];
   if (m) {
-    parts.push([m.make, m.model].filter(Boolean).join(' '));
-    if (m.focal) parts.push(`${Math.round(m.focal)} mm`);
-    if (m.aperture) parts.push(`f/${+m.aperture.toFixed(1)}`);
-    if (m.shutter) parts.push(fmtShutter(m.shutter));
-    if (m.iso) parts.push(`ISO ${Math.round(m.iso)}`);
+    if (m.focal) shot.push(`${Math.round(m.focal)} mm`);
+    if (m.aperture) shot.push(`f/${+m.aperture.toFixed(1)}`);
+    if (m.shutter) shot.push(fmtShutter(m.shutter));
+    if (m.iso) shot.push(`ISO ${Math.round(m.iso)}`);
   } else if (e.raw) parts.push('camera preview');
-  return parts.filter(Boolean).join(' · ');
+  return [parts.filter(Boolean).join(' · '), shot.join('  ')];
 }
 
 // Points the engine at the best source we have for `e`: developed RAW data if available,
@@ -1593,7 +1593,8 @@ async function applySourceNow(e) {
   }
   ai.bind(app.engine, e);
   if (app.params) await loadBackground(app.params);
-  $('info').textContent = describe(e, w, h);
+  const [about, shot] = lin?.half && e.w ? describe(e, e.w, e.h) : describe(e, w, h);   // the photo's own size while only half is developed
+  $('info').replaceChildren(el('span', { title: about }, about), ...(shot ? [el('span', { class: 'info-shot', title: e.meta.lens || '' }, shot)] : []));
   $('rawBadge').hidden = !e.rawBusy;
 }
 
@@ -3220,7 +3221,7 @@ $('btnAccount').addEventListener('click', (e) => popMenu(e.currentTarget, [
   { label: updateState().available ? 'Update Rembrandt…' : 'Check for updates…', icon: 'sync', onClick: () => setMode('account', 'prefs') },
   { sep: true },
   { label: 'Import photos…', icon: 'open', onClick: () => openImporter() },
-  { label: 'What has left this computer?', icon: 'shield', onClick: () => openPrivacyCheck() },
+  { label: `What has left ${HERE}?`, icon: 'shield', onClick: () => openPrivacyCheck() },
   isTouch ? null : { label: 'Keyboard shortcuts', icon: 'keyboard', onClick: () => $('helpDialog').showModal() },
   { label: apiAvailable() ? 'Send feedback…' : 'Open an issue on GitHub', icon: 'send', onClick: () => openFeedback(app) },
 ]));

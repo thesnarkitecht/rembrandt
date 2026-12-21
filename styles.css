@@ -394,9 +394,12 @@ body.dragging .drop-veil { display: grid; }
 .clip-btn.lo.hot { border-top-color: #5b8cff; border-left-color: #5b8cff; opacity: 0.95; }
 .clip-btn.hi.hot { border-top-color: #ff5b6e; border-right-color: #ff5b6e; opacity: 0.95; }
 .clip-btn.on { opacity: 1; }
-.info { display: flex; align-items: center; gap: 6px; font: 10.5px var(--mono); color: var(--dim); padding: 5px 2px 0; white-space: nowrap; overflow: hidden; cursor: pointer; }
-.info::after { content: "Histogram ▾"; margin-left: auto; font-family: var(--font); color: var(--dim); }
-.panel.histo-collapsed .info::after { content: "Histogram ▸"; }
+.info { position: relative; display: grid; gap: 2px; padding-right: 16px !important; font: 10.5px var(--mono); color: var(--dim); padding: 5px 2px 0; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.info > span { overflow: hidden; text-overflow: ellipsis; }
+.info > .info-shot { color: var(--text-2); }
+.info::after { content: "▾"; position: absolute; right: 2px; top: 5px; font-family: var(--font); }
+.info:empty::after { content: none; }
+.panel.histo-collapsed .info::after { content: "▸"; }
 
 .panel-body { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .panel-view { padding-bottom: 32px; }
@@ -1726,3 +1729,23 @@ body[data-mode="edit"] .pp-card.pp-job { bottom: auto; }
 .studio-try-head { width: 100%; font: 500 9px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); padding-bottom: 2px; border-bottom: 1px dotted var(--line-strong); margin-bottom: 2px; }
 .studio-ex { padding: 3px 7px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font: 500 10.5px var(--mono); cursor: pointer; text-align: left; }
 .studio-ex:hover, .studio-ex:focus-visible { background: var(--text); color: var(--bg); border-color: var(--text); outline: none; }
+
+/* ---- Polish */
+/* Nothing in the library yet: the welcome screen has the window to itself, without empty tools round it. */
+body.catalog-empty .workspace { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr) !important; }
+body.catalog-empty .filmstrip { display: none; }
+body.catalog-empty .workspace > :not(.viewer) { display: none !important; }
+body.catalog-empty :is(#btnNav, #btnUndo, #btnRedo, #btnBefore, #btnExport) { display: none; }
+/* Messages take the width they need (centring alone halves it), and don't cover an open menu. */
+.toast { width: max-content; }
+.menu { z-index: 901; }
+@media (max-width: 720px) { .toast { max-width: calc(100vw - 32px); } }
+/* Date headings line up with their photos; the select-all tick follows the count. */
+.ph-group-head .ph-check.group { order: 3; }
+/* The library drawer casts its shadow only when it's open. */
+@media (max-width: 860px) { .library:not(.side-open) .lib-side { box-shadow: none; } }
+/* One height for the whole row of edit tools, big enough for a finger on touch screens. */
+@media (pointer: coarse) {
+  .edit-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 0.9fr) minmax(0, 0.75fr) 38px; }
+  .edit-tools > .btn, .edit-tools .seg-btn, .edit-tools > .icon-btn { height: 38px; min-height: 0; width: auto; min-width: 0; }
+}
