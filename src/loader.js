@@ -98,7 +98,8 @@ function findJpegs(u8) {
 
 async function orient(bitmap, o) {
   if (o !== 3 && o !== 6 && o !== 8) return bitmap;
-  // A sensor is wider than tall: a tall preview was turned upright by the camera already (iPhone).
+  // A sensor is wider than tall: a tall preview is upright already (some browsers turn it by the
+  // JPEG's own EXIF, as with iPhone files).
   if (o !== 3 && bitmap.height > bitmap.width) return bitmap;
   const swap = o !== 3;
   const w = swap ? bitmap.height : bitmap.width, h = swap ? bitmap.width : bitmap.height;
@@ -141,8 +142,9 @@ async function decodeRaw(file, { screen = 0, only = false } = {}) {
 export async function jpegPixels(bitmap, long) {
   const k = Math.min(1, long / Math.max(bitmap.width, bitmap.height)), w = Math.round(bitmap.width * k), h = Math.round(bitmap.height * k);
   if (k === 1) return sampleData(bitmap, long);
-  const small = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
-  try { return sampleData(small, long); } finally { small.close?.(); }
+  // Some web views don't resize here (or refuse): the canvas's own scaling is then good enough.
+  const small = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' }).catch(() => null);
+  try { return sampleData(small || bitmap, long); } finally { small?.close?.(); }
 }
 
 // The camera's own JPEG inside a RAW as small pixels ({ data, w, h }, `long` on the long side), or null.
