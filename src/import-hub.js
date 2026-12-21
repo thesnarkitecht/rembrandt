@@ -1,6 +1,6 @@
 // Import dialog: one place to bring photos in from this device, a synced folder, the cloud
 // (Google Photos, Google Drive, Dropbox, OneDrive, iCloud) or Adobe Lightroom.
-import { isMobileApp, isTouch } from './platform.js';
+import { isTouch } from './platform.js';
 import { el } from './util.js';
 import { button } from './ui.js';
 import { icon } from './icons.js';
@@ -21,8 +21,6 @@ const LOGO = {
 
 const platform = () => {
   const ua = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
-  if (/Android/.test(ua)) return 'android';
   if (/Mac/.test(ua)) return 'mac';
   if (/Windows/.test(ua)) return 'windows';
   return 'other';
@@ -32,7 +30,7 @@ const fmt = (n) => n.toLocaleString();
 // api: { chooseFiles, chooseFolder(onFiles?), openFiles(files, opts), syncFolder(folder|null, opts), applyCatalog(cat), toast }
 export function openImport(app, api, page = 'home') {
   const dlg = document.getElementById('importDialog');
-  const desktop = !!window.__TAURI_INTERNALS__ && !isMobileApp;
+  const desktop = !!window.__TAURI_INTERNALS__;
   const sync = folders.support();
   const status = el('div', { class: 'export-status' });
   const setStatus = (t, cls = '') => { status.textContent = t; status.className = 'export-status ' + cls; };
@@ -79,11 +77,6 @@ export function openImport(app, api, page = 'home') {
     const clouds = el('div', { class: 'imp-clouds' },
       ...CLOUD_SOURCES.map((s, i) => {
         const cls = i === 0 ? 'big' : '';
-        // Phone app: Drive, Dropbox and OneDrive show up in the system file picker.
-        if (isMobileApp) {
-          if (!s.folder) return tile(LOGO[s.icon], s.name, 'In the web app', () => setStatus('Google Photos isn’t available on phones yet. Download the photos from photos.google.com and import them.'), { cls });
-          return tile(LOGO[s.icon], s.name, 'From the file picker', () => { close(); api.chooseFiles(); }, { cls });
-        }
         if (desktop) {
           if (!s.folder) return tile(LOGO[s.icon], s.name, 'In the web app', () => setStatus('Google Photos has no folder on your computer. Link photos in the web app; they then appear here with your account.'), { cls });
           return tile(LOGO[s.icon], s.name, `Sync your ${s.folder} folder`, async () => { close(); await api.syncFolder(null); }, { cls });
@@ -91,7 +84,7 @@ export function openImport(app, api, page = 'home') {
         const ready = s.ready();
         return tile(LOGO[s.icon], s.name, ready ? (i === 0 ? 'Choose photos to link' : 'Link photos') : 'Coming soon', () => runCloud(s), { disabled: !ready, cls });
       }),
-      tile(LOGO.icloud, 'iCloud Photos', platform() === 'ios' ? 'Choose from Photos' : 'How to import', () => show('icloud')));
+      tile(LOGO.icloud, 'iCloud Photos', 'How to import', () => show('icloud')));
 
     // 3. More ways.
     const syncCard = el('button', { class: 'src-card', type: 'button', disabled: !sync, onclick: async () => { close(); await api.syncFolder(null); } },
@@ -119,7 +112,7 @@ export function openImport(app, api, page = 'home') {
           el('p', { class: 'src-note' }, 'Linked photos stay in Google Photos, Drive, Dropbox or OneDrive. Rembrandt keeps your edits and a small preview.')),
         el('div', { class: 'imp-section' },
           el('div', { class: 'imp-label' }, el('span', {}, 'More ways')),
-          el('div', { class: 'imp-more' }, isMobileApp ? null : syncCard, tether, lr)),
+          el('div', { class: 'imp-more' }, syncCard, tether, lr)),
         status),
     ];
   }
@@ -139,12 +132,6 @@ export function openImport(app, api, page = 'home') {
     const os = platform();
     const steps = el('div', { class: 'src-steps' });
     const step = (title, text, action) => steps.append(el('div', { class: 'src-step' }, el('b', {}, title), el('p', {}, text), action || null));
-    if (os === 'ios') {
-      step('From your Photos library', 'Your iCloud Photos appear in the picker, including photos stored only in iCloud.', button('Choose from Photos', async () => {
-        const files = await pick('image/*');
-        if (files.length) { close(); api.openFiles(files); }
-      }, 'sm primary', 'phone'));
-    }
     if (os === 'mac') {
       step('From the Photos app', 'Select photos in Photos and drag them onto this window. For untouched originals, use File → Export → Export Unmodified Original, then import that folder.');
     }

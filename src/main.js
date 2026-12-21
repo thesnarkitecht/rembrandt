@@ -5,9 +5,7 @@ import { planName, isPaid } from './pricing.js';
 import { gated, updateGate } from './hosted-gate.js';
 import { readLensProfile } from './lens.js';
 import { lensfunProfile } from './lensfun.js';
-import { isMobileApp, isTouch } from './platform.js';
-import { refreshUnlock, isUnlocked } from './unlock.js';
-import { syncStoreSubscriptions } from './subscriptions.js';
+import { isTouch } from './platform.js';
 import { initTheme, onThemeChange, cssRGB } from './theme.js';
 import { localAdjustments } from './local-adjust.js';
 import { ai, detectFaces } from './ai/ai.js';
@@ -80,7 +78,7 @@ import { expandFrame, EXPANDS } from './expand.js';
 import { readExif } from './exif.js';
 import { addJob, defineJob, enqueue, breathe, whenQuiet, restoreJobs, trackActivity } from './jobs.js';
 import { mountJobs } from './jobs-ui.js';
-import { mountWelcome, openPrivacyCheck, HERE } from './welcome.js';
+import { mountWelcome, openPrivacyCheck } from './welcome.js';
 import { denoiseStrength } from './ai/panel-sr.js';
 import { signature, similarity, THRESHOLD as SIMILAR_THRESHOLD, MAX_RESULTS as SIMILAR_MAX } from './similar.js';
 import { estimateAirlight } from '../engine/src/pipeline.js';
@@ -286,7 +284,7 @@ const app = {
     srCache = { key, image };
     return image;
   },
-  srLimit: () => (isMobileApp ? 16_777_216 : 120_000_000),
+  srLimit: () => 120_000_000,
   srMaxScale(image) { return maxScale(image.width, image.height, this.srLimit()); },
   // ...enlarged or restored, and added to the library as a new photo next to the original.
   // Rendered now (one quick pass), enhanced as a background job (jobs.js) so editing stays smooth.
@@ -1746,7 +1744,7 @@ const AHEAD_MAX = 200;
 const ahead = { queue: [], queued: new Set(), running: false };
 const aheadVersion = () => window.LUMEN_BUILD?.version || 'dev';
 function developAheadLater(list, { restart = false } = {}) {
-  if (!window.__TAURI_INTERNALS__ || isMobileApp) return;
+  if (!window.__TAURI_INTERNALS__) return;
   let n = 0;
   for (const e of list) {
     if (n >= AHEAD_MAX) break;
@@ -3214,14 +3212,13 @@ const accountHooks = {
   freeDeviceSpace,
 };
 $('btnAccount').addEventListener('click', (e) => popMenu(e.currentTarget, [
-  isMobileApp && !isUnlocked() ? { label: 'Unlock Rembrandt', icon: 'sparkle', onClick: () => setMode('account', 'unlock') } : null,
   backendConfigured() ? { label: `Cloud sync · ${cloud.cloud.signedIn ? 'On' : 'Off'}`, icon: 'cloud', onClick: () => setMode('account', 'cloud') } : null,
   { label: 'Preferences', icon: 'gear', onClick: () => setMode('account', 'prefs') },
   { label: 'Storage', icon: 'laptop', onClick: () => setMode('account', 'storage') },
   { label: updateState().available ? 'Update Rembrandt…' : 'Check for updates…', icon: 'sync', onClick: () => setMode('account', 'prefs') },
   { sep: true },
   { label: 'Import photos…', icon: 'open', onClick: () => openImporter() },
-  { label: `What has left ${HERE}?`, icon: 'shield', onClick: () => openPrivacyCheck() },
+  { label: 'What has left this computer?', icon: 'shield', onClick: () => openPrivacyCheck() },
   isTouch ? null : { label: 'Keyboard shortcuts', icon: 'keyboard', onClick: () => $('helpDialog').showModal() },
   { label: apiAvailable() ? 'Send feedback…' : 'Open an issue on GitHub', icon: 'send', onClick: () => openFeedback(app) },
 ]));
@@ -3293,7 +3290,7 @@ async function openFromDisk(entries, opts = {}) {
 // Desktop: photos the app was asked to open (Open With, the Dock icon, another app's "Edit in…").
 function watchOpenedFiles() {
   const t = window.__TAURI_INTERNALS__;
-  if (!t || isMobileApp) return;
+  if (!t) return;
   let busy = false;
   const check = async () => {
     if (busy) return;
@@ -3448,7 +3445,6 @@ function boot() {
   watchDesktopSignIn();
   watchOpenedFiles();
   startUpdateChecks();
-  if (isMobileApp) refreshUnlock();
   canvasBg = cssRGB('--canvas');
   onThemeChange(() => {
     canvasBg = cssRGB('--canvas');
@@ -3539,8 +3535,6 @@ function boot() {
     setMode(app.images.length ? 'library' : 'edit');
     startSync().then(async () => {
       if (app.images.length && app.view.mode === 'edit' && !app.img) setMode('library');
-      // Phone: renewals, upgrades and purchases on another phone reach the account.
-      if (isMobileApp && cloud.cloud.signedIn && await syncStoreSubscriptions().catch(() => 0)) { await startSync(); paintTopAvatar(); }
     });
   });
 }

@@ -24,10 +24,6 @@ const DEFAULTS = {
     cloud_1tb_monthly: '', cloud_1tb_yearly: '',
   },
 
-  // Phone apps (used by the rembrandt-mobile build).
-  unlockProductId: 'rembrandt.unlock', // one-time unlock: the same product id in App Store Connect and Play Console
-  appStoreId: '',           // numeric App Store id (the Update button opens its listing)
-  androidPackage: 'work.light.rembrandt', // Play Store listing for the Android Update button
 
   // Import from and export to cloud services. Each needs your own (free) developer app key; see
   // docs/cloud-services.md. A service without keys is shown as unavailable.

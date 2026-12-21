@@ -8,10 +8,6 @@ import { el } from './util.js';
 import { icon } from './icons.js';
 import { button } from './ui.js';
 
-// A phone or tablet is not “this computer”, and nothing can be dropped on it.
-const PHONE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse) and (max-width: 1100px)').matches;
-export const HERE = PHONE ? 'this device' : 'this computer';
-
 const SAMPLE = new URL('./art/selfportrait-1659.jpg', import.meta.url).href;
 const DEMO = 'warmer, lift the shadows and a touch more contrast';
 
@@ -55,7 +51,7 @@ export function openPrivacyCheck() {
   const prev = onSeen;
   onSeen = () => { prev(); paint(); };
   dlg.append(
-    el('div', { class: 'dlg-head' }, el('span', { class: 'kicker' }, 'Verify · this session'), el('h2', {}, `What left ${HERE}`)),
+    el('div', { class: 'dlg-head' }, el('span', { class: 'kicker' }, 'Verify · this session'), el('h2', {}, 'What left this computer')),
     el('div', { class: 'dlg-body' },
       el('p', {}, 'Every connection this window made to another computer since it opened, from the browser’s own record. Photos, edits and AI work stay here: none of them appear below unless you turned on cloud sync.'),
       list,
@@ -94,11 +90,11 @@ export function mountWelcome(card, api) {
   const prev = onSeen;
   onSeen = () => { prev(); paintSent(); };
   const paths = el('div', { class: 'wl-paths' },
-    path(1, 'Start', 'Open photos', `From ${HERE}${PHONE ? '' : ', or drop them anywhere'}. RAW, JPEG, HEIC, TIFF.`, 'open', api.open, 'btnOpenEmpty'),
+    path(1, 'Start', 'Open photos', 'From this computer, or drop them anywhere. RAW, JPEG, HEIC, TIFF.', 'open', api.open, 'btnOpenEmpty'),
     path(2, 'Switch', 'Bring from Lightroom', 'Your catalog, presets and edited photos, with ratings, flags and keywords.', 'sync', api.lightroom),
     path(3, 'Try', 'Edit with words', `Opens a sample and types “${DEMO}”. Watch the sliders move.`, 'sparkle', tryWords));
   const proof = el('button', { class: 'wl-proof', type: 'button', onclick: openPrivacyCheck, title: 'See every connection this window has made' },
-    el('span', {}, `Sent from ${HERE}`), el('i', { class: 'wl-leader', 'aria-hidden': 'true' }), sent, el('span', { class: 'wl-verify' }, 'Verify'));
+    el('span', {}, 'Sent from this computer'), el('i', { class: 'wl-leader', 'aria-hidden': 'true' }), sent, el('span', { class: 'wl-verify' }, 'Verify'));
   const foot = el('div', { class: 'wl-foot' },
     el('span', {}, `Version ${window.LUMEN_BUILD?.version || 'dev'}`), el('span', {}, 'Free · GPL'), el('span', {}, 'No account'), el('span', {}, `©${new Date().getFullYear()}`));
   card.append(paths, proof, foot);

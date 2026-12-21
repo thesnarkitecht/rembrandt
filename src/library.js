@@ -200,7 +200,7 @@ export function buildLibrary(app, api) {
     }, 350);
   });
   search.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { search.value = ''; query = ''; smart = null; refresh(); search.blur(); } });
-  // On a phone the sidebar is a drawer over the photos; on bigger screens it's a column you can hide.
+  // In a narrow window the sidebar is a drawer over the photos; in a wider one it's a column you can hide.
   const sideBtn = iconButton('sidebar', 'Albums and collections', () => {
     if (isNarrow()) { root.classList.toggle('side-open'); return; }
     prefs.sidebar = !prefs.sidebar; savePrefs(); root.classList.toggle('no-side', !prefs.sidebar);
@@ -310,7 +310,7 @@ export function buildLibrary(app, api) {
   // ---------------------------------------------------------------- content
   const content = el('div', { class: 'lib-content', tabindex: 0, 'aria-label': 'Photos' });
   const main = el('div', { class: 'lib-main' }, header, content);
-  // Phone drawer: a tap beside it closes it (and doesn't also open a photo).
+  // The drawer: a tap beside it closes it (and doesn't also open a photo).
   main.addEventListener('click', (e) => {
     if (!main.parentElement?.classList.contains('side-open')) return;
     e.preventDefault(); e.stopPropagation();
@@ -525,7 +525,7 @@ export function buildLibrary(app, api) {
       content.append(el('div', { class: 'lib-empty' },
         el('div', { class: 'empty-mark' }, icon('all')),
         el('h2', {}, 'Your library is empty'),
-        el('p', {}, 'Bring photos in from this device, your phone, the cloud or Adobe Lightroom. Or sync a folder and keep your photos where they are.'),
+        el('p', {}, 'Bring photos in from this computer, the cloud or Adobe Lightroom. Or sync a folder and keep your photos where they are.'),
         el('div', { class: 'row-btns center' },
           button('Import photos', () => api.importFiles(), 'primary', 'open'),
           F.support() ? button('Sync a folder', () => api.syncFolder(), 'ghost', 'folder') : null)));

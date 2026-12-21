@@ -2,11 +2,10 @@
 // to the photo, which anyone can check (contentcredentials.org/verify). This builds the record from the
 // edit; the desktop app signs it into the file (src-tauri/src/credentials.rs).
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
-import { isMobileApp } from './platform.js';
 import { describe, recipeOf } from './recipe.js';
 import { nativeSign } from './pixel-channel.js';
 
-export const credentialsSupported = () => !!globalThis.__TAURI_INTERNALS__ && !isMobileApp;
+export const credentialsSupported = () => !!globalThis.__TAURI_INTERNALS__;
 
 const IPTC = 'http://cv.iptc.org/newscodes/digitalsourcetype/';
 const RAW_MIME = { cr2: 'image/x-canon-cr2', cr3: 'image/x-canon-cr3', nef: 'image/x-nikon-nef', arw: 'image/x-sony-arw', dng: 'image/x-adobe-dng', raf: 'image/x-fuji-raf', orf: 'image/x-olympus-orf', rw2: 'image/x-panasonic-rw2' };

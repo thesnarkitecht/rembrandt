@@ -456,7 +456,7 @@ fn urlencoding_decode(s: &str) -> String {
 // as the install script would. Asks GitHub for the latest release of this repository, downloads
 // the installer for this platform over HTTPS, checks it against the release's SHA256SUMS (a broken
 // or partial download is never installed), installs it and restarts. Progress is polled by the
-// web side. Phones update from their stores.
+// web side.
 
 const REPO: &str = "thesnarkitecht/rembrandt";
 

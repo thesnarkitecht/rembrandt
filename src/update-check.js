@@ -5,13 +5,11 @@
 //   rembrandt-server: compare the server's version with the latest release; Update asks the server
 //                     to update itself (installer builds), then reloads once it's back.
 //   Web (hosted):     compare the build this page loaded with the deployed version.json; Update reloads.
-//   Phone apps:       the website's version.json lists the store versions (`ios`, `android`); Update
-//                     opens the store.
 // An Update button appears in the top bar when there is one, and Settings always has "Check for updates".
 import { el } from './util.js';
 import { icon } from './icons.js';
 import { CONFIG } from './config.js';
-import { isTauri, isMobileApp, isIOS } from './platform.js';
+import { isTauri } from './platform.js';
 
 const KEY = 'lumen:update-check';
 const DAY = 864e5;
@@ -27,9 +25,6 @@ export const newer = (a, b) => {
 
 const site = () => (CONFIG.siteUrl || '').replace(/\/$/, '');
 const releases = () => `https://github.com/${CONFIG.repo}/releases/latest`;
-const storeUrl = () => isIOS
-  ? (CONFIG.appStoreId ? `itms-apps://apps.apple.com/app/id${CONFIG.appStoreId}` : 'itms-apps://apps.apple.com/')
-  : `https://play.google.com/store/apps/details?id=${CONFIG.androidPackage}`;
 const openUrl = (url) => (isTauri ? window.__TAURI_INTERNALS__.invoke('plugin:opener|open_url', { url }) : window.open(url, '_blank', 'noopener'));
 
 // The build this page was loaded with (web): stamped by the deploy, or the first version.json seen.
@@ -88,14 +83,6 @@ async function updateDesktop() {
   }
 }
 
-async function checkPhone(force) {
-  if (!site()) return { latest: state.current, available: false };
-  // The stores approve builds on their own schedule, so the website says which version each has.
-  const v = await cached('stores', force, async () => (await fetch(`${site()}/version.json`, { cache: 'no-cache' })).json());
-  const latest = isIOS ? v.ios : v.android;
-  return { latest, available: !!(latest && state.current && newer(latest, state.current)) };
-}
-
 async function serverInfo() {
   const r = await fetch(api('server'), { credentials: 'same-origin', cache: 'no-store' });
   if (!r.ok) throw new Error('This server is too old to update from here');
@@ -121,7 +108,7 @@ async function checkWeb() {
 // Resolves the state; `force` skips the once-a-day cache.
 export async function checkForUpdate({ force = false } = {}) {
   try {
-    const r = isMobileApp ? await checkPhone(force) : isTauri ? await checkDesktop(force) : onServer() ? await checkServer(force) : await checkWeb();
+    const r = isTauri ? await checkDesktop(force) : onServer() ? await checkServer(force) : await checkWeb();
     Object.assign(state, r, { checkedAt: Date.now(), error: '' });
   } catch (e) {
     // Offline, or nothing published yet: up to date, but a check the person asked for says so.
@@ -150,16 +137,14 @@ async function updateServer() {
   }
 }
 
-// Desktop: the release page. Server: update itself. Phones: the store. Web: load the new version.
+// Desktop: the release page. Server: update itself. Web: load the new version.
 export function applyUpdate() {
-  if (isMobileApp) return openUrl(storeUrl());
   if (isTauri) return state.canInstall ? updateDesktop() : openUrl(releases());
   if (onServer()) return state.canInstall ? updateServer() : openUrl(releases());
   location.reload();
 }
 const pct = () => (state.progress > 0 && state.progress < 1 ? ` ${Math.round(state.progress * 100)}%` : '');
 export const updateActionLabel = () => (state.updating ? `Updating…${pct()}`
-  : isMobileApp ? `Update in the ${isIOS ? 'App Store' : 'Play Store'}`
   : isTauri ? (state.canInstall ? `Update to ${state.latest}` : 'Download update')
   : onServer() ? (state.canInstall ? `Update to ${state.latest}` : 'Download update')
   : 'Reload to update');

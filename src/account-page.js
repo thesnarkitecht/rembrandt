@@ -21,14 +21,12 @@ import { PLANS, TIERS, planName, isPaid, hasCloudStorage } from './pricing.js';
 import { ring, fmtBytes } from './ring.js';
 import { BRAND } from './brand.js';
 import { MODES } from './jobs.js';
-import { isMobileApp, isTauri, isIOS } from './platform.js';
-import { unlockPanel, isUnlocked, freeSavesLeft, unlockPrice, onUnlockChange } from './unlock.js';
-import { buySubscription, syncStoreSubscriptions, manageStoreSubscription, loadStorePrices, storePrice, storeName, storePlatform, sellerName } from './subscriptions.js';
+import { isTauri } from './platform.js';
+
 import * as FB from './feedback.js';
 
 const fmtDate = (d) => new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 const SECTIONS = [
-  ...(isMobileApp ? [['unlock', 'Unlock', 'sparkle']] : []),
   ...(backendConfigured() ? [['cloud', 'Cloud sync', 'cloud']] : []),
   ['prefs', 'Preferences', 'gear'],
   ['workspace', 'Workspace', 'sliders'],
@@ -44,11 +42,10 @@ export function buildAccountPage(app, hooks) {
   const nav = el('nav', { class: 'acct-nav', 'aria-label': 'Account' });
   const body = el('div', { class: 'acct-main' });
   root.append(nav, body);
-  let current = isMobileApp && !isUnlocked() ? 'unlock' : backendConfigured() ? 'cloud' : 'prefs';
+  let current = backendConfigured() ? 'cloud' : 'prefs';
   let period = 'year';
   let pick = null;      // the Cloud sync size shown in the plan picker
   let turningOn = false;   // the user switched Cloud sync on and is signing in
-  let pricesLoaded = false; // phone: store prices asked for once
   const cl = () => app.cloudState();
   const online = () => backendConfigured() && cl().signedIn;
   const toast = (m) => app.toast(m);
@@ -71,7 +68,7 @@ export function buildAccountPage(app, hooks) {
     // Desktop app, or any copy without Paddle's checkout (self-hosted, packaged): checkout runs on
     // the Rembrandt website, so it opens there in the browser, already tied to this account. The plan
     // appears here when the user comes back.
-    if ((isTauri && !isMobileApp) || !billingConfigured()) {
+    if (isTauri || !billingConfigured()) {
       const site = (CONFIG.siteUrl || '').replace(/\/$/, '');
       if (!site) { toast('Purchases open at launch'); return; }
       const u = sb.currentUser();
@@ -116,18 +113,16 @@ export function buildAccountPage(app, hooks) {
         el('div', {}, el('h2', {}, on ? (isPaid(c.plan) ? 'Cloud sync is on' : 'One more step: choose a plan') : 'Turn on Cloud sync?'), el('p', { class: 'hint' }, status)),
         sw),
       !on && !turningOn ? el('ul', { class: 'cloud-perks' }, [
-        'Your photos, edits and albums on every device: computer, phone and browser',
+        'Your photos, edits and albums on every computer, and in any browser',
         'Edit in any browser at the Rembrandt website, nothing to install',
         'Share links to your photos',
       ].map((t) => el('li', {}, icon('check'), t))) : null,
-      !on && !turningOn && backendConfigured() ? el('p', { class: 'hint' }, isMobileApp ? 'Editing, AI and export never need it.' : `From $${TIERS[0].month} a month. Editing, AI and export never need it.`) : null));
+      !on && !turningOn && backendConfigured() ? el('p', { class: 'hint' }, `From $${TIERS[0].month} a month. Editing, AI and export never need it.`) : null));
 
     if (!on) {
       if (turningOn && backendConfigured()) {
         out.push(card(null, signInForm(app, async () => {
           await hooks.accountChanged();
-          // Phone: a Cloud subscription this store account already has joins the account.
-          if (isMobileApp && await syncStoreSubscriptions()) await hooks.accountChanged();
           turningOn = false; render();
         }),
           el('div', { class: 'row-btns' }, button('Not now', () => { turningOn = false; render(); }, 'sm ghost'))));
@@ -156,19 +151,13 @@ export function buildAccountPage(app, hooks) {
 
     const cur = c.plan || 'free';
     const info = c.info || {};
-    // Who bills the active plan (Paddle for the web and desktop, or a phone store), and who sells in
-    // this app. A plan is changed or cancelled where it was bought.
-    const source = isPaid(cur) ? (info.source || 'paddle') : null;
-    const here = isMobileApp ? storePlatform : 'paddle';
-    const ours = !source || source === here;
-    if (isMobileApp && !pricesLoaded) { pricesLoaded = true; loadStorePrices().then(() => { if (current === 'cloud') render(); }); }
+    // Plans are bought, changed and cancelled through Paddle, on the website.
+    const ours = !isPaid(cur) || (info.source || 'paddle') === 'paddle';
 
     if (isPaid(cur)) {
       const manage = !ours ? null
-        : isMobileApp ? (() => { const b = button('Manage subscription', () => busy(b, () => manageStoreSubscription(info.store_product || '')), 'sm ghost', 'card'); return b; })()
         : (() => { const b = button('Manage billing', () => openPortal(b), 'sm ghost', 'card'); return b; })();
-      const note = !ours ? `Billed through ${sellerName(source)}${isMobileApp ? '.' : '. Change or cancel it there.'}`
-        : isMobileApp ? `Change plan or cancel in your ${storeName} subscriptions. If you cancel, your photos and edits stay available to download.`
+      const note = !ours ? 'Not billed through the Rembrandt website. Change or cancel it where you bought it.'
         : 'Change plan, update your card, download invoices or cancel in the billing portal. If you cancel, your photos and edits stay available to download.';
       out.push(card('Plan',
         el('div', { class: 'plan-now' },
@@ -181,50 +170,22 @@ export function buildAccountPage(app, hooks) {
     // Plans: bought here unless the current plan is billed somewhere else.
     if (ours) {
       const per = segmented([{ value: 'month', label: 'Monthly' }, { value: 'year', label: 'Yearly · 2 months free' }], period, (v) => { period = v; render(); }, 'period');
-      const choose = (p, b) => {
-        if (!isMobileApp) return isPaid(cur) ? openPortal(b) : buy(p.keys[period], b);
-        // Phone: App Store upgrades and downgrades within the subscription group; Google Play
-        // switches plans in its own subscription settings.
-        if (isPaid(cur) && !isIOS) return busy(b, () => manageStoreSubscription(info.store_product || ''));
-        return busy(b, async () => {
-          const r = await buySubscription(p.id, period);
-          if (r === 'owned') { toast('Thank you! Cloud sync is on.'); await waitForPlan(); }
-          else if (r === 'pending') toast('Waiting for approval. Cloud sync turns on when the purchase goes through.');
-        });
-      };
+      const choose = (p, b) => (isPaid(cur) ? openPortal(b) : buy(p.keys[period], b));
       // One plan in five sizes: pick the storage, see the price.
       if (!pick || !PLANS[pick]) pick = isPaid(cur) ? cur : 'cloud_256';
       const p = PLANS[pick];
       const isCur = cur === p.id;
-      const local = isMobileApp && storePrice(p.store[period]);  // the store's price, in the local currency
-      const price = local || `$${p[period]}`;
+      const price = `$${p[period]}`;
       const b = button(isCur ? 'Current plan' : isPaid(cur) ? `Switch to ${p.size}` : `Get Cloud sync · ${p.size}`, () => choose(p, b), isCur ? 'ghost' : 'primary');
       if (isCur) b.disabled = true;
       const sizes = segmented(TIERS.map((t) => ({ value: t.id, label: t.size })), pick, (v) => { pick = v; render(); }, 'sizes');
       out.push(el('div', { class: 'tiers-head' }, el('h2', {}, isPaid(cur) ? 'Change plan' : 'Choose your storage'), per.el));
       out.push(el('div', { class: 'tier plan-one' + (isCur ? ' current' : '') },
         el('div', { class: 'field' }, el('span', {}, 'Storage for your original photos'), sizes.el),
-        el('div', { class: 'tier-price' }, el('b', {}, price), el('span', {}, period === 'month' ? 'per month' : local ? 'per year' : `per year · $${(p.year / 12).toFixed(2)}/mo`)),
+        el('div', { class: 'tier-price' }, el('b', {}, price), el('span', {}, period === 'month' ? 'per month' : `per year · $${(p.year / 12).toFixed(2)}/mo`)),
         el('ul', {}, ['Your photos, edits, ratings and albums on every device', 'The web editor at the Rembrandt website, in any browser',
           'Link Google Photos, Drive, Dropbox and OneDrive without using storage', 'Share links to your photos'].map((f) => el('li', {}, icon('check'), f))),
         b));
-    }
-
-    if (isMobileApp) {
-      // Store rules: restore, and the subscription terms next to the purchase.
-      const restore = button('Restore purchases', () => busy(restore, async () => {
-        const n = await syncStoreSubscriptions({ restore: true });
-        await hooks.accountChanged(); render();
-        toast(n ? 'Subscription restored' : `No Cloud subscription found for this ${storeName} account`);
-      }), 'sm ghost');
-      const off = button('Turn off Cloud sync', () => turnOff(off), 'sm ghost');
-      const site = (CONFIG.siteUrl || '').replace(/\/$/, '');
-      const link = (href, text) => el('a', { href, target: '_blank', rel: 'noopener', onclick: (e) => { const ext = openExternal(); if (ext) { e.preventDefault(); ext(href); } } }, text);
-      out.push(card(null, el('div', { class: 'row-btns' }, restore, off)));
-      out.push(el('p', { class: 'hint center' },
-        `Subscriptions renew automatically until cancelled, and are charged to your ${storeName} account. Cancel any time, at least 24 hours before renewal, in your ${storeName} subscriptions. `,
-        site ? link(`${site}/terms.html`, 'Terms') : null, site ? ' · ' : null, site ? link(`${site}/privacy.html`, 'Privacy') : null));
-      return out;
     }
 
     const code = el('input', { class: 'text-input mono', id: 'redeemCode', placeholder: 'XXXX-XXXX-XXXX-XXXX', 'aria-label': 'Redeem code' });
@@ -503,7 +464,6 @@ export function buildAccountPage(app, hooks) {
       out.push(card('Your data', el('p', { class: 'lead' }, 'Download everything stored in your account: profile, plan, synced edits, albums and share links.'), el('div', { class: 'row-btns' }, exp)));
       out.push(card('Delete account',
         el('p', { class: 'lead' }, 'Deletes your account, synced edits, albums, share links and every original stored online. Subscriptions are cancelled. Photos on this device are not touched. This cannot be undone.'),
-        ['apple', 'google'].includes(cl().info?.source) ? el('p', { class: 'warn-text' }, `Your Cloud plan is billed through ${sellerName(cl().info.source)}. Cancel it there first; deleting your account can't stop store billing.`) : null,
         el('label', { class: 'field' }, el('span', {}, 'Type your email address to confirm'), confirmIn), el('div', { class: 'row-btns' }, del)));
     }
     const repo = `https://github.com/${CONFIG.repo}`;
@@ -526,21 +486,7 @@ export function buildAccountPage(app, hooks) {
     return out;
   }
 
-  // Phone app only: the one-time unlock (free download; saving needs it after the free saves).
-  function unlock() {
-    if (isUnlocked()) {
-      return [card(null, el('div', { class: 'cloud-ask-row' },
-        el('div', {}, el('h2', {}, 'Rembrandt is unlocked'), el('p', { class: 'hint' }, 'Thank you. Everything is yours, on every phone and tablet with this store account.'))))];
-    }
-    const left = freeSavesLeft();
-    return [card(null,
-      el('h2', {}, 'Unlock Rembrandt'),
-      el('p', { class: 'lead' }, `Editing is free to try${left ? `, and you have ${left} free save${left === 1 ? '' : 's'} left` : ''}. Unlock once for ${unlockPrice()} to save and share without limits. No subscription.`),
-      unlockPanel(app, () => render()))];
-  }
-  onUnlockChange(() => { if (current === 'unlock' && root.isConnected) render(); });
-
-  const BUILD = { unlock, cloud: cloudSync, storage, sharing, prefs: preferences, workspace, data };
+  const BUILD = { cloud: cloudSync, storage, sharing, prefs: preferences, workspace, data };
 
   function render() {
     nav.textContent = '';

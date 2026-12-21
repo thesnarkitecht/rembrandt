@@ -1,6 +1,4 @@
 // Export dialog and full-resolution rendering to JPEG / PNG / WebP.
-import { isMobileApp } from './platform.js';
-import { canSave, countSave, askToUnlock, isUnlocked, freeSavesLeft } from './unlock.js';
 import { el, clamp } from './util.js';
 import { segmented, slider, popMenu } from './ui.js';
 import { withRecipe, recipeOf } from './recipe.js';
@@ -42,9 +40,9 @@ const presetOf = (o) => Object.fromEntries(PRESET_KEYS.map((k) => [k, k === 'wat
 
 const doneMessage = (d, n) => {
   const what = `${n} photo${n === 1 ? '' : 's'}`;
-  if (d.id === 'device') return isMobileApp ? `Saved ${what} to Photos` : `Exported ${what}`;
+  if (d.id === 'device') return `Exported ${what}`;
   if (d.id === 'folder') return `Saved ${what} to the folder`;
-  if (d.id === 'photos') return isMobileApp ? `Shared ${what}` : window.__TAURI_INTERNALS__ ? `Added ${what} to Photos` : `Shared ${what}`;
+  if (d.id === 'photos') return window.__TAURI_INTERNALS__ ? `Added ${what} to Photos` : `Shared ${what}`;
   return `Uploaded ${what} to ${d.name}`;
 };
 
@@ -343,8 +341,6 @@ export function openExport(app, ids = null, renderPhoto = null) {
   let cancelled = false;
   const cancel = el('button', { class: 'btn ghost', type: 'button', onclick: () => { cancelled = true; dlg.close(); } }, 'Cancel');
   go.addEventListener('click', async () => {
-    // Phone app: saving needs the one-time unlock after the free saves are used.
-    if (!canSave(n) && !(await askToUnlock(app))) return;
     go.disabled = true;
     cancelled = false;
     status.className = 'export-status busy';
@@ -357,20 +353,19 @@ export function openExport(app, ids = null, renderPhoto = null) {
         const { blob, ext: vext } = await recordReplay(app, { onProgress: (t) => { status.textContent = t; } });
         status.textContent = 'Saving…';
         const d = await deliver(opts.dest, [{ name: (name.value.trim() || base) + '-replay' + vext, blob }], progress);
-        app.toast(d.id === 'device' && !isMobileApp ? `Saved the replay · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
+        app.toast(d.id === 'device' ? `Saved the replay · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
       } else if (!batch && opts.format === 'compare') {
         status.textContent = 'Rendering before and after…';
         const blob = await beforeAfterPage(app, { title: name.value.trim() || base, recipe: opts.recipe, long: Math.min(opts.long || 2560, 2560) });
         status.textContent = 'Saving…';
         const d = await deliver(opts.dest, [{ name: (name.value.trim() || base) + '-before-after.html', blob }], progress);
-        app.toast(d.id === 'device' && !isMobileApp ? `Saved a before/after page · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
+        app.toast(d.id === 'device' ? `Saved a before/after page · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
       } else if (!batch) {
         status.textContent = 'Rendering at full resolution…';
         const { blob, w, h } = await renderExport(app, opts);
         status.textContent = 'Saving…';
         const d = await deliver(opts.dest, [{ name: (name.value.trim() || base) + ext, blob }], progress);
-        countSave();
-        app.toast(d.id === 'device' && !isMobileApp ? `Exported ${w} × ${h} · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
+        app.toast(d.id === 'device' ? `Exported ${w} × ${h} · ${(blob.size / 1048576).toFixed(1)} MB` : doneMessage(d, 1));
       } else {
         opts.suffix = name.value;
         saveExportDefaults();
@@ -423,9 +418,5 @@ export function openExport(app, ids = null, renderPhoto = null) {
   );
   update();
   paintDest();
-  if (isMobileApp && !isUnlocked()) {
-    const left = freeSavesLeft();
-    status.textContent = left ? `${left} free save${left === 1 ? '' : 's'} left. Unlock Rembrandt once for unlimited saving.` : 'Saving and sharing need the one-time unlock.';
-  }
   dlg.showModal();
 }

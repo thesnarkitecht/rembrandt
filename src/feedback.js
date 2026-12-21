@@ -11,7 +11,7 @@ import { button, segmented } from './ui.js';
 import { icon } from './icons.js';
 import { CONFIG } from './config.js';
 import { prefs, savePrefs } from './account.js';
-import { isTauri, isIOS, isAndroid } from './platform.js';
+import { isTauri } from './platform.js';
 import { openExternal } from './account-online.js';
 
 const api = () => (CONFIG.apiUrl || '').replace(/\/$/, '');
@@ -33,7 +33,7 @@ export async function subscribeUpdates(email, source = 'app') {
   savePrefs();
 }
 
-const os = () => (isIOS ? 'ios' : isAndroid ? 'android' : /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'windows' : /Linux/.test(navigator.platform) ? 'linux' : 'other');
+const os = () => (/Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'windows' : /Linux/.test(navigator.platform) ? 'linux' : 'other');
 const platformName = () => `${os()}-${isTauri ? 'app' : 'web'}`;
 const version = () => window.LUMEN_BUILD?.version || 'dev';
 

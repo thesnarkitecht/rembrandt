@@ -76,7 +76,7 @@ function lane(name) {
 
 // The desktop app develops RAWs in native code on every core (src-tauri/src/raw.rs): several times
 // faster than WebAssembly, with the same result. Browsers use the WebAssembly worker below.
-let nativeRaw = !!globalThis.__TAURI_INTERNALS__ && !/Android|iPhone|iPad/.test(globalThis.navigator?.userAgent || '');
+let nativeRaw = !!globalThis.__TAURI_INTERNALS__;
 // Big buffers travel over the app's private loopback channel (src-tauri/src/pixels.rs), many times
 // faster than Tauri's IPC; IPC remains for when the channel isn't there.
 let pixels;
@@ -131,7 +131,7 @@ export async function nativePreview(file, long) {
 // Generative Remove in the desktop app's native ONNX Runtime (src-tauri/src/inpaint.rs): `planar` RGB
 // bytes and `mask` (0 = fill), w × h → the filled image, planar; null where there's no native version
 // (then not asked again).
-let nativeFill = !!globalThis.__TAURI_INTERNALS__ && !/Android|iPhone|iPad/.test(globalThis.navigator?.userAgent || '');
+let nativeFill = !!globalThis.__TAURI_INTERNALS__;
 export async function nativeInpaint(planar, mask, w, h) {
   if (!nativeFill) return null;
   const server = await pixelServer();

@@ -11,7 +11,7 @@ import { popMenu } from './ui.js';
 import { prefs, savePrefs } from './account.js';
 
 const T = () => globalThis.__TAURI_INTERNALS__;
-export const tetherSupported = () => !!T() && !/Android|iPhone|iPad/.test(navigator.userAgent);
+export const tetherSupported = () => !!T();
 
 // api: { app, importShot(entry) → photo entry, applyEdit(photo, mode, previous), presets() → [{ name }],
 //        addToAlbum(photo, name), pickFolder() → path | null }
