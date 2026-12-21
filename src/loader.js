@@ -98,6 +98,8 @@ function findJpegs(u8) {
 
 async function orient(bitmap, o) {
   if (o !== 3 && o !== 6 && o !== 8) return bitmap;
+  // A sensor is wider than tall: a tall preview was turned upright by the camera already (iPhone).
+  if (o !== 3 && bitmap.height > bitmap.width) return bitmap;
   const swap = o !== 3;
   const w = swap ? bitmap.height : bitmap.width, h = swap ? bitmap.width : bitmap.height;
   const c = document.createElement('canvas');
@@ -111,19 +113,20 @@ async function orient(bitmap, o) {
   return createImageBitmap(c);
 }
 
-async function decodeRaw(file, { screen = 0 } = {}) {
+// `only`: the embedded preview or nothing.
+async function decodeRaw(file, { screen = 0, only = false } = {}) {
   // For the editor's first look (`screen`: its working size): the camera preview decoded natively at
   // about that size, a fraction of the work of the full-size JPEG. The RAW develop replaces it soon.
   if (screen) {
     const r = await nativePreview(file, screen).catch(() => null);
     if (r) {
       const bitmap = await orient(await createImageBitmap(new ImageData(r.rgba, r.w, r.h)), r.orientation);
-      const swap = r.orientation === 6 || r.orientation === 8;
+      const swap = (r.orientation === 6 || r.orientation === 8) && r.w >= r.h;
       return { bitmap, fullW: swap ? r.fullH : r.fullW, fullH: swap ? r.fullW : r.fullH, kind: ext(file.name).toUpperCase(), raw: true, rawPreview: true, reduced: true };
     }
   }
   const embedded = await decodeEmbedded(file).catch(() => null);
-  if (embedded) return embedded;
+  if (embedded || only) return embedded;
   // No usable embedded preview: decode the RAW data itself right away.
   const lin = await decodeRawLinear(file);
   const c = document.createElement('canvas');
@@ -133,13 +136,24 @@ async function decodeRaw(file, { screen = 0 } = {}) {
   return { bitmap: await createImageBitmap(c), kind: ext(file.name).toUpperCase(), raw: true, linear: lin };
 }
 
-// The camera's own JPEG inside a RAW, decoded small (about `long` pixels wide), or null.
+// Pixels of a picture reduced to `long` in one clean step (a canvas's own scaling goes soft on big
+// reductions, which Camera Matching would take for the camera's).
+export async function jpegPixels(bitmap, long) {
+  const k = Math.min(1, long / Math.max(bitmap.width, bitmap.height)), w = Math.round(bitmap.width * k), h = Math.round(bitmap.height * k);
+  if (k === 1) return sampleData(bitmap, long);
+  const small = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
+  try { return sampleData(small, long); } finally { small.close?.(); }
+}
+
+// The camera's own JPEG inside a RAW as small pixels ({ data, w, h }, `long` on the long side), or null.
 export async function decodeCameraJpeg(file, long) {
-  return decodeEmbedded(file, long).catch(() => null);
+  const d = await decodeRaw(file, { screen: long, only: true }).catch(() => null);
+  if (!d) return null;
+  try { return await jpegPixels(d.bitmap, long); } finally { d.bitmap.close?.(); }
 }
 
 
-async function decodeEmbedded(file, long = 0) {
+async function decodeEmbedded(file) {
   const have = readBytes(file);
   const u8 = new Uint8Array(have || await file.arrayBuffer());
   const o = tiffOrientation(u8);
@@ -148,7 +162,7 @@ async function decodeEmbedded(file, long = 0) {
     try {
       // From the bytes already read when there are any (slicing the File reads storage again).
       const blob = have ? new Blob([u8.subarray(j.off, j.end)], { type: 'image/jpeg' }) : file.slice(j.off, j.end, 'image/jpeg');
-      let bitmap = await createImageBitmap(blob, { imageOrientation: o ? 'none' : 'from-image', premultiplyAlpha: 'none', ...(long ? { resizeWidth: long, resizeQuality: 'medium' } : {}) });
+      let bitmap = await createImageBitmap(blob, { imageOrientation: o ? 'none' : 'from-image', premultiplyAlpha: 'none' });
       bitmap = await orient(bitmap, o);
       return { bitmap, kind: ext(file.name).toUpperCase(), raw: true, rawPreview: true };
     } catch {

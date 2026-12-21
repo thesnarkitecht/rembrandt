@@ -47,6 +47,14 @@ export const ZONE_SHAPES = {
   highlights: [[0.73, 0.855, -1], [1.275, 1.625], [0.715, 0.72, -1]],
   whites: [[0.723, 0.503, -1], [0.875, 0.562], [0.65, 0.406, -1]],
 };
+// Edits since `zones: 2`: the shapes above moved the mid-tones nearly as much as their own range
+// (Highlights −100 took middle grey down 1.2 stops, so the whole photo went dark). These leave middle
+// grey within a quarter stop for Highlights and about half a stop for Shadows; ramps never reverse.
+export const ZONE_SHAPES_2 = {
+  ...ZONE_SHAPES,
+  shadows: [[0.18, -1, 0.6], [1.3, 1.15], [0.2, -1, 0.6]],
+  highlights: [[0.88, 0.62, -1], [1.275, 1.3], [0.95, 0.65, -1]],
+};
 const ZONE_ORDER = ['blacks', 'shadows', 'highlights', 'whites'];
 
 // HDR: [how much the shadows open, how much the highlights come down, detail kept on top]. Balance
@@ -60,7 +68,7 @@ function hdrUniform(h) {
 export function mainUniforms(p) {
   const hsl = p.hsl || { hue: [], sat: [], lum: [] };
   const mixOn = [hsl.hue, hsl.sat, hsl.lum].some((a) => a.some(Boolean));
-  const g = p.grading;
+  const g = p.grading, shapes = p.zones === 2 ? ZONE_SHAPES_2 : ZONE_SHAPES;
   const zone = (z) => {
     const [a, b] = hueToOkDir(z.h);
     const c = (z.s / 100) * 0.1;
@@ -70,9 +78,9 @@ export function mainUniforms(p) {
   return {
     uGuideOn: toneActive(p) ? 1 : 0,
     uTone: [p.blacks / 100, p.shadows / 100, p.highlights / 100, p.whites / 100],
-    uZoneW: new Float32Array(ZONE_ORDER.flatMap((k) => [...ZONE_SHAPES[k][0], 0])),
-    uZoneWn: new Float32Array(ZONE_ORDER.flatMap((k) => [...(ZONE_SHAPES[k][2] || ZONE_SHAPES[k][0]), 0])),
-    uZoneA: new Float32Array(ZONE_ORDER.flatMap((k) => ZONE_SHAPES[k][1])),
+    uZoneW: new Float32Array(ZONE_ORDER.flatMap((k) => [...shapes[k][0], 0])),
+    uZoneWn: new Float32Array(ZONE_ORDER.flatMap((k) => [...(shapes[k][2] || shapes[k][0]), 0])),
+    uZoneA: new Float32Array(ZONE_ORDER.flatMap((k) => shapes[k][1])),
     uClarity: p.clarity / 100,
     uHdr: hdrUniform(p.hdr),
     uTexture: p.texture / 100,
@@ -129,11 +137,9 @@ export function finalUniforms(p, fullW, fullH, workH, sceneSource) {
     uGrain: [p.grain.amount / 100, (0.5 + (p.grain.size / 100) * 3.5) * Math.max(1, fullH / 4000), p.grain.roughness / 100],
     uFullSize: [fullW, fullH],
     uCropAspect: p.geometry ? p.geometry.crop.w / p.geometry.crop.h : fullW / fullH,
-    // The learned camera look (Match my camera), RAWs only; `_camLook` is set by the app.
-    ...(sceneSource && p._camLook ? { uCamOn: 1, uCamL: p._camLook.L, uCamCL: p._camLook.cL || Array(17).fill(1), uCamCast: p._camLook.cast || [0, 0], uCamGain: p._camLook.gain, uCamShift: p._camLook.shift } : { uCamOn: 0 }),
-    // The profile (RAWs): Rembrandt Color unless Standard is chosen (Camera Matching is Rembrandt Color
-    // with the camera's look on top, through `_camLook`).
-    uProfile: sceneSource && p.profile !== 'standard' ? 1 : 0,
+    // The profile (RAWs): Rembrandt Color, unless Standard is chosen or the photo is matched to its camera
+    // JPEG (`_camLook`, set by the app), which corrects the Standard rendering.
+    uProfile: sceneSource && p.profile !== 'standard' && !p._camLook ? 1 : 0,
   };
 }
 
@@ -242,7 +248,7 @@ export function radialEval(f, r) {
 }
 
 // The lens-correction lookup for the LENS pass, or null when nothing changes the photo.
-// o: p.optics = { profile: 'auto' | true | false, distortion, vignetting, ca, manualDistortion, manualVignette, manualMidpoint }
+// o: p.optics = { profile: 'match' | 'auto' | true | false, distortion, vignetting, ca, manualDistortion, manualVignette, manualMidpoint }
 // profile: the camera's built-in correction { vignetting, distortion, chromatic: [red, blue] } or null.
 // Returns { data: Float32Array(33 * 4), fill, key }.
 // Full Vertical / Horizontal (±100): how strong the keystone is, in the homography's units.
@@ -250,7 +256,9 @@ export const PERSP = 0.5;
 
 export function opticsLut(o, profile, aspect = 1.5) {
   if (!o) return null;
-  const use = !!(profile && (o.profile === true || (o.profile === 'auto' && profile.defaultOn)));
+  // 'match' (new edits): the framing of the camera's own JPEG (src/camera-match.js), where it's known.
+  if (o.profile === 'match' && profile?.matched !== undefined) profile = profile.matched;
+  const use = !!(profile && (o.profile === true || (o.profile !== false && profile.defaultOn)));
   const dAmt = (o.distortion ?? 100) / 100, vAmt = (o.vignetting ?? 100) / 100;
   const md = (o.manualDistortion || 0) / 100, mv = (o.manualVignette || 0) / 100;
   const mid = Math.min(0.9, Math.max(0, (o.manualMidpoint ?? 50) / 100 * 0.8));
@@ -260,7 +268,7 @@ export function opticsLut(o, profile, aspect = 1.5) {
   // in half-heights, applied before the lens correction. Positive Vertical straightens verticals that
   // lean in towards the top (camera tilted up).
   const kv = -(o.vertical || 0) / 100 * PERSP, kh = -(o.horizontal || 0) / 100 * PERSP;
-  if (!(use && (prof.distortion || prof.vignetting || ca)) && !md && !mv && !kv && !kh) return null;
+  if (!(use && (prof.distortion || prof.vignetting || prof.shift || ca)) && !md && !mv && !kv && !kh) return null;
   const data = new Float32Array(33 * 4);
   let widest = 1;
   for (let i = 0; i <= 32; i++) {
@@ -275,7 +283,17 @@ export function opticsLut(o, profile, aspect = 1.5) {
     const red = ca ? radialEval(prof.chromatic[0], r) : 1;
     const blue = ca ? radialEval(prof.chromatic[1], r) : 1;
     data.set([vig, g, red, blue], i * 4);
-    widest = Math.max(widest, g * red, g, g * blue);
+    // Matched framing keeps the camera's own scale: only the frame's border can fall outside the photo.
+    if (!(use && prof.exact) || r >= Math.min(aspect, 1) / Math.hypot(aspect, 1) - 1 / 32) widest = Math.max(widest, g * red, g, g * blue);
+  }
+  // An off-centre picture (some cameras' JPEGs are cut from one side of the sensor's frame).
+  const [sx, sy] = (use && prof.shift) || [0, 0];
+  if (sx || sy) {
+    const hd = Math.hypot(aspect, 1);
+    for (let k = 0; k <= 8; k++) for (const [x, y] of [[aspect, k / 8], [aspect * k / 8, 1]]) {
+      const q = Math.min(32, Math.round(Math.hypot(x, y) / hd * 32)), g = data[q * 4 + 1];
+      widest = Math.max(widest, x === aspect ? g + 2 * Math.abs(sx) : 1, y === 1 ? g + 2 * Math.abs(sy) : 1);
+    }
   }
   // Fill: scale the output so every corrected corner samples inside the photo (Lightroom crops the
   // empty border the same way).
@@ -295,5 +313,5 @@ export function opticsLut(o, profile, aspect = 1.5) {
     for (let n = 0; n < 30; n++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
     fill = lo;
   }
-  return { data, fill, persp, key: `${use ? 1 : 0}|${dAmt}|${vAmt}|${ca ? 1 : 0}|${md}|${mv}|${mid}|${kv}|${kh}|${aspect.toFixed(4)}` };
+  return { data, fill, persp, shift: [sx, sy], key: `${use ? 1 : 0}|${dAmt}|${vAmt}|${ca ? 1 : 0}|${md}|${mv}|${mid}|${kv}|${kh}|${aspect.toFixed(4)}` };
 }

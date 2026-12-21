@@ -115,8 +115,9 @@ checks it against the published SHA-256 sums, and restarts the server.
   adjustments blend into the light around them, without halos, banding or hue shifts. A 24 MP RAW is
   ready to edit in a second or two (half size first, full size in the background), and going back to
   one you just had open is instant. RAWs open in **Camera Matching**: every RAW carries the JPEG
-  the camera made of the shot, and Rembrandt fits its rendering to it (tone curve, colour cast, and
-  saturation by brightness and by hue), so a RAW looks like the camera's own picture to start from.
+  the camera made of the shot, and Rembrandt matches its rendering to it before you see it: the
+  colours and tones, the local brightness (Auto Lighting Optimizer, D-Lighting, DRO), the framing and
+  straightening, and the sharpness. So a RAW opens looking like the picture on the back of the camera.
   Or our own profiles: **Rembrandt Standard** (neutral, matched to Camera Raw) and **Rembrandt
   Color** (a little more contrast, richer reds and yellows, calmer greens).
 - **Your workspace**: hide the tools and panel sections you don't use (Settings › Workspace), and
@@ -146,8 +147,6 @@ checks it against the published SHA-256 sums, and restarts the server.
   gets lifted the way you like. On your device; nothing to train or upload.
 - **Make these consistent**: select a shoot, pick a hero frame, and every other frame's exposure and
   white balance are matched to it by measuring the results, keeping the rest of each photo's edits.
-- **Match my camera**: every RAW carries the JPEG the camera made from it. Rembrandt learns your
-  camera's own colour and tone from those JPEGs, per camera model, and applies it with one switch.
 - **Pick the best**: select a shoot and Rembrandt groups the bursts, picks the sharpest frame with
   open eyes in each and rejects the blurry and eyes-closed ones. Your own flags are kept; one Undo.
   **Compare** (C) shows 2–4 frames side by side with zoom and pan linked.
@@ -217,7 +216,7 @@ checks it against the published SHA-256 sums, and restarts the server.
   its AI masks and denoise are still classical heuristics or in progress and Super Resolution isn't
   started; some CR3, Olympus and Nikon HE RAWs don't decode yet. Rembrandt's on-device AI (People and
   subject masks, AI Denoise, Super Resolution, Refocus, blemish removal, culling by focus and eyes),
-  the features that learn from you (Edit like me, Match my camera, Make these consistent) and
+  the features that learn from you (Edit like me, Camera Matching, Make these consistent) and
   LibRaw's 1,000+ cameras are where it differs most.
 - **RawTherapee / ART**: similar ground to darktable; Rembrandt trades depth of control for speed of use.
 - **GIMP / Photoshop**: different kind of tool. Those are pixel editors for compositing and painting;

@@ -176,21 +176,26 @@ void main() {
 
 export const RESAMPLE = HEAD + `
 uniform sampler2D uIn;
-uniform vec2 uInSize, uOutSize;
-in vec2 vUv; out vec4 o;
+uniform float uScale;   // source texels per output pixel, along uAxis (0: across, 1: down)
+uniform int uAxis;
+out vec4 o;
+float cubic(float x) {   // Catmull-Rom
+  x = abs(x);
+  return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+}
 void main() {
-  vec2 ratio = uInSize / uOutSize;
-  int n = int(clamp(ceil(max(ratio.x, ratio.y)), 1.0, 8.0));
-  vec2 base = vUv - 0.5 / uOutSize;
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float s = max(uScale, 1.0), c = (float(uAxis == 0 ? p.x : p.y) + 0.5) * uScale - 0.5;
+  int last = (uAxis == 0 ? textureSize(uIn, 0).x : textureSize(uIn, 0).y) - 1, a = int(ceil(c - 2.0 * s)), b = int(floor(c + 2.0 * s));
   vec4 acc = vec4(0.0);
-  for (int j = 0; j < 8; j++) {
-    if (j >= n) break;
-    for (int i = 0; i < 8; i++) {
-      if (i >= n) break;
-      acc += textureLod(uIn, base + (vec2(float(i), float(j)) + 0.5) / float(n) / uOutSize, 0.0);
-    }
+  float ws = 0.0;
+  for (int i = a; i <= b; i++) {
+    float w = cubic((float(i) - c) / s);
+    int k = clamp(i, 0, last);
+    acc += w * texelFetch(uIn, uAxis == 0 ? ivec2(k, p.y) : ivec2(p.x, k), 0);
+    ws += w;
   }
-  o = acc / float(n * n);
+  o = max(acc / ws, 0.0);
 }`;
 
 export const BLIT = HEAD + `
@@ -209,6 +214,7 @@ uniform sampler2D uIn;
 uniform sampler2D uLut;
 uniform vec2 uSize;
 uniform float uFill;
+uniform vec2 uShift;   // parts of the frame
 uniform mat3 uPersp;   // perspective on centred coordinates in half-heights (identity when unused)
 in vec2 vUv; out vec4 o;
 vec4 lut(float r) {
@@ -224,9 +230,10 @@ void main() {
   d = h.xy / h.z * (0.5 * uSize.y);
   vec4 k = lut(length(d) / hd);
   vec2 dg = d * k.g;
-  vec2 uvG = 0.5 + dg / uSize;
-  vec2 uvR = 0.5 + dg * k.b / uSize;
-  vec2 uvB = 0.5 + dg * k.a / uSize;
+  vec2 mid = 0.5 + uShift;
+  vec2 uvG = mid + dg / uSize;
+  vec2 uvR = mid + dg * k.b / uSize;
+  vec2 uvB = mid + dg * k.a / uSize;
   float vig = lut(length(dg) / hd).r;
   vec3 c = vec3(textureLod(uIn, uvR, 0.0).r, textureLod(uIn, uvG, 0.0).g, textureLod(uIn, uvB, 0.0).b);
   o = vec4(c * vig, 1.0);
@@ -488,27 +495,21 @@ uniform int uProfile;
 uniform int uLutOn;
 uniform highp sampler3D uLut;
 uniform float uLutN, uLutAmt;
-uniform float uCamL[17], uCamCL[17], uCamGain[8], uCamShift[8];
-uniform vec2 uCamCast;   // a colour offset over the whole picture (Oklab a, b), before the bands
+uniform highp sampler3D uCamLut, uCamGain;
+uniform float uCamN, uCamShape;
+uniform vec3 uCamDims;
+uniform int uCamLocal;
+uniform vec4 uCrisp;   // Camera Matching: detail boost and its radius (working pixels), fine then broad
 in vec2 vUv; out vec4 o;
 
 vec3 at(vec2 uv) { return textureLod(uIn, uv, uLod).rgb; }
 
-// The learned camera look (src/camera-match.js applyLook): a lightness curve, then saturation and
-// hue per Oklab hue band, linear between band centres. On display-linear Rec.2020.
-vec3 cameraLook(vec3 disp) {
-  vec3 lab = oklab(max(disp, 0.0));
-  lab.yz += uCamCast;
-  float x = clamp(lab.x, 0.0, 1.0) * 16.0;
-  int j = min(15, int(floor(x)));
-  float L = mix(uCamL[j], uCamL[j + 1], x - float(j));
-  float C = length(lab.yz) * mix(uCamCL[j], uCamCL[j + 1], x - float(j));
-  if (C < 1e-6) return unOklab(vec3(L, lab.yz));
-  float h = atan(lab.z, lab.y);
-  float t = (h + PI) / (2.0 * PI / 8.0) - 0.5, k0 = floor(t), f = t - k0;
-  int i0 = int(mod(k0 + 8.0, 8.0)), i1 = (i0 + 1) % 8;
-  float g = mix(uCamGain[i0], uCamGain[i1], f), sh = mix(uCamShift[i0], uCamShift[i1], f);
-  return unOklab(vec3(L, C * g * cos(h + sh), C * g * sin(h + sh)));
+// How much brighter this pixel (luminance Y) is than its surroundings at radius r, in stops.
+float detail(vec2 uv, vec2 r, float Y) {
+  float b = 4.0 * Y
+    + 2.0 * (lum(at(uv + vec2(r.x, 0.0))) + lum(at(uv - vec2(r.x, 0.0))) + lum(at(uv + vec2(0.0, r.y))) + lum(at(uv - vec2(0.0, r.y))))
+    + lum(at(uv + r)) + lum(at(uv - r)) + lum(at(uv + vec2(r.x, -r.y))) + lum(at(uv + vec2(-r.x, r.y)));
+  return clamp(log2(max(Y, 1e-5)) - log2(max(b / 16.0, 1e-5)), -1.0, 1.0);
 }
 
 // Rembrandt Color (see PROFILES in color.js): smooth hue bands in linear ProPhoto HSV, saturation
@@ -519,6 +520,20 @@ const mat3 FROM_PRO = ${glmat(PRO_TO_REC2020)};
 const float PCURVE[33] = float[33](${COLOR_CURVE_LUT.map((v) => v.toFixed(5)).join(', ')});
 float enc1(float c) { c = clamp(c, 0.0, 1.0); return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
 float dec1(float c) { c = clamp(c, 0.0, 1.0); return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+
+// Camera Matching (src/camera-match.js), on display-encoded sRGB: a table of colour corrections, then
+// local brightness in stops over the picture (x, y) and its luma. Texel centres are the grids' nodes.
+vec3 cameraMatch(vec3 s, vec2 uv) {
+  vec3 q = s * s * s, x = mix(s, q * q, uCamShape);   // tableCoord: more nodes near white
+  s = clamp(s + texture(uCamLut, x * ((uCamN - 1.0) / uCamN) + 0.5 / uCamN).rgb, 0.0, 1.0);
+  if (uCamLocal == 1) {
+    vec3 c = clamp(vec3(uv, dot(s, vec3(0.2126, 0.7152, 0.0722))), 0.0, 1.0);
+    float g = exp2(texture(uCamGain, c * ((uCamDims - 1.0) / uCamDims) + 0.5 / uCamDims).r);
+    s = vec3(enc1(dec1(s.r) * g), enc1(dec1(s.g) * g), enc1(dec1(s.b) * g));
+  }
+  return s;
+}
+
 float pcurve(float x) { float t = clamp(x, 0.0, 1.0) * 32.0; int i = min(31, int(t)); return mix(PCURVE[i], PCURVE[i + 1], t - float(i)); }
 vec3 profileColor(vec3 disp) {
   vec3 p = clamp(TO_PRO * max(disp, 0.0), 0.0, 1.0);
@@ -666,6 +681,10 @@ void main() {
 
   if (uSpeckle > 0.0 && uFast == 0) rgb = despeckle(uv, tx, rgb, uSpeckle);
   if (uNR.x > 0.0 || uNR.y > 0.0) rgb = denoise(uv, tx, rgb);
+  if (uCrisp.x > 0.0 || uCrisp.z > 0.0) {
+    float Y = lum(base.rgb);
+    rgb *= exp2(uCrisp.x * detail(uv, uCrisp.y / uInSize, Y) + uCrisp.z * detail(uv, uCrisp.w / uInSize, Y));
+  }
   if (uSharp.x > 0.0) {
     vec2 r = tx * uSharp.y;
     vec3 b = 4.0 * rgb
@@ -678,10 +697,10 @@ void main() {
   }
 
   vec3 disp = displayTransform(rgb);              // display-linear Rec.2020
-  if (uCamOn == 1) disp = cameraLook(disp);
-  else if (uProfile == 1) disp = profileColor(disp);
+  if (uProfile == 1) disp = profileColor(disp);
   vec3 lin = gamutMap(TO_SRGB * disp, uPathToWhite == 1);
   vec3 s = encode(lin);
+  if (uCamOn == 1) s = cameraMatch(s, uv);
 
   if (uCurveOn == 1) {
     vec3 cx = s * (255.0 / 256.0) + 0.5 / 256.0;

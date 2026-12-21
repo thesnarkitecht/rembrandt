@@ -16,8 +16,22 @@ test('a missing or unknown edit version opens with the defaults', () => {
   for (const stored of [null, undefined, { v: 2, exposure: 3 }, { exposure: 3 }]) {
     const p = hydrate(stored, 1.5);
     assert.equal(p.exposure, 0);
-    assert.equal(p.profile, 'color');
+    assert.equal(p.profile, 'camera');
+    assert.equal(p.optics.profile, 'match');
   }
+});
+
+test('edits from before Camera Matching keep the framing and colour they were made on', () => {
+  const p = hydrate({ v: 1, profile: 'color', optics: { profile: 'auto' } }, 1.5);
+  assert.equal(p.optics.profile, 'auto');
+  assert.equal(p.zones, 1, 'and the tone sliders as they were');
+  assert.equal(p.profile, 'color');
+  assert.equal(hydrate({ v: 1, profile: 'color' }, 1.5).optics.profile, 'auto');
+  assert.equal(hydrate({ v: 1, optics: { profile: false } }, 1.5).optics.profile, false);
+  // “Match my camera” (up to 0.3.36) is now Camera Matching.
+  const old = hydrate({ v: 1, profile: 'color', cameraLook: true }, 1.5);
+  assert.equal(old.profile, 'camera');
+  assert.ok(!('cameraLook' in old));
 });
 
 test('a partial edit is filled from the defaults for its aspect', () => {

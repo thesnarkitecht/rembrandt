@@ -79,25 +79,20 @@ export function buildEditPanel(app) {
 
   // --- profile (RAWs): how the camera's data becomes colour, before any slider.
   const profBtn = button('', (e) => {
-    const cm = app.cameraMatch, key = cm?.key();
-    const pick = (v) => { app.params.profile = v; app.params.cameraLook = false; app.requestRender(); app.commit(); app.refreshPanel(); };
+    const pick = (v) => { app.params.profile = v; app.requestRender(); app.commit(); app.refreshPanel(); };
     popMenu(e.currentTarget, [
       { head: 'Profile' },
       // Camera Matching: what the camera's own JPEG of this shot looks like (fitted when it develops).
-      { label: PROFILES.camera, checked: app.params.profile === 'camera' && !app.params.cameraLook, onClick: () => pick('camera') },
-      { label: PROFILES.color, checked: app.params.profile === 'color' && !app.params.cameraLook, onClick: () => pick('color') },
-      { label: PROFILES.standard, checked: app.params.profile === 'standard' && !app.params.cameraLook, onClick: () => pick('standard') },
-      ...(key ? [{ sep: true }, { label: `Match my ${key}`, checked: !!app.params.cameraLook, onClick: () => {
-        if (!cm.info()) { cm.learn(); return; }
-        app.set('cameraLook', true); app.commit(); app.refreshPanel();
-      } }] : []),
+      { label: PROFILES.camera, checked: app.params.profile === 'camera', onClick: () => pick('camera') },
+      { label: PROFILES.color, checked: app.params.profile === 'color', onClick: () => pick('color') },
+      { label: PROFILES.standard, checked: app.params.profile === 'standard', onClick: () => pick('standard') },
     ]);
   }, 'sm profile-pick');
   profBtn.append(icon('chevron', 'i chev'));
   const profRow = el('div', { class: 'profile-row' }, el('span', { class: 'profile-label' }, 'Profile'), profBtn);
   reg.push({ refresh: () => {
     profRow.hidden = !app.images[app.cur]?.raw;
-    profBtn.firstChild.textContent = app.params.cameraLook && app.cameraMatch?.info() ? `Match my ${app.cameraMatch.key()}` : PROFILES[PROFILES[app.params.profile] ? app.params.profile : 'color'];
+    profBtn.firstChild.textContent = PROFILES[PROFILES[app.params.profile] ? app.params.profile : 'color'];
   } });
 
   // --- light
@@ -123,28 +118,6 @@ export function buildEditPanel(app) {
     S('vibrance', 'Vibrance', -100, 100),
     S('saturation', 'Saturation', -100, 100),
   );
-  // Match my camera (RAWs): the camera's own colour, learned from the JPEGs inside its RAW files.
-  const cm = app.cameraMatch;
-  const camToggle = toggle('Match my camera', () => app.params.cameraLook && cm?.info(), (v) => {
-    if (v && !cm.info()) { cm.learn(); return; }
-    app.set('cameraLook', v); app.commit();
-  });
-  const camNote = el('p', { class: 'hint' });
-  const camBtn = button('Learn', () => cm.learn(), 'sm');
-  const camBox = el('div', { class: 'cam-match' }, el('div', { class: 'divider' }),
-    el('div', { class: 'subhead' }, el('span', {}, 'Camera color'), camBtn), camToggle.el, camNote);
-  color.body.append(camBox);
-  reg.push({ refresh: () => {
-    const key = cm?.key(), info = cm?.info();
-    camBox.hidden = !key;
-    if (!key) return;
-    camToggle.refresh();
-    camBtn.lastChild.textContent = cm.busy ? 'Learning…' : info ? 'Relearn' : 'Learn';
-    camBtn.disabled = cm.busy;
-    camNote.textContent = info
-      ? `Your ${key}’s look, learned from ${info.photos} photo${info.photos === 1 ? '' : 's'} (ΔE ${info.err[0]} → ${info.err[1]} on held-out pixels).`
-      : `Learns how your ${key} renders color from the JPEGs inside its RAW files. On this device.`;
-  } });
 
   // --- HDR: local tone mapping, live. One tap for a strength, three sliders to shape it.
   const HDRS = [['Off', 0, 0, 0], ['Natural', 40, 0, 15], ['Balanced', 65, 0, 30], ['Dramatic', 90, 0, 60], ['Sky', 60, 60, 20], ['Interior', 70, -60, 25]];
@@ -237,15 +210,17 @@ export function buildEditPanel(app) {
   const profileNote = el('div', { class: 'hint' });
   const useProfile = toggle('Use the camera’s lens profile', () => {
     const o = app.params.optics || {}, prof = app.lensProfile?.();
-    return o.profile === true || (o.profile === 'auto' && !!prof?.defaultOn);
-  }, (v) => { app.set('optics.profile', v); app.commit(); app.refreshPanel(); });
+    if (o.profile === 'match' && prof?.matched !== undefined) return !!prof.matched;
+    return o.profile === true || (o.profile !== false && !!prof?.defaultOn);
+  }, (v) => { app.set('optics.profile', v && app.lensProfile?.()?.matched ? 'match' : v); app.commit(); app.refreshPanel(); });
   const useCa = toggle('Remove chromatic aberration', () => app.params.optics?.ca !== false, (v) => { app.set('optics.ca', v); app.commit(); });
   const profileBox = el('div', {}, useProfile.el, S('optics.distortion', 'Distortion', 0, 200), S('optics.vignetting', 'Vignetting', 0, 200), useCa.el);
   reg.push({ refresh: () => {
-    const prof = app.lensProfile?.();
-    profileNote.textContent = prof ? (prof.source.startsWith('Lensfun') ? `Profile for ${prof.source.slice(9)}, from the Lensfun database.` : `${prof.source} correction found in this photo.`)
+    const prof = app.lensProfile?.(), matched = app.params.optics?.profile === 'match' && prof?.matched !== undefined;
+    profileNote.textContent = matched ? (prof.matched ? 'Corrected the way your camera’s own JPEG of this shot is.' : 'Your camera’s own JPEG of this shot has no lens correction, so none is applied. Turn it on to use the lens’s profile.')
+      : prof?.source ? (prof.source.startsWith('Lensfun') ? `Profile for ${prof.source.slice(9)}, from the Lensfun database.` : `${prof.source} correction found in this photo.`)
       : 'No profile for this lens: neither built into the file nor in the Lensfun database. Use the manual corrections below.';
-    profileBox.hidden = !prof;
+    profileBox.hidden = !prof?.source && !prof?.matched;
     useProfile.refresh(); useCa.refresh();
   } });
   optics.body.append(

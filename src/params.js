@@ -39,17 +39,18 @@ export function defaultParams(aspect = 1.5) {
     },
     sharpen: { amount: 0, radius: 1.0, masking: 0 },
     nr: { luma: 0, chroma: 0, speckle: 0 },
-    // Lens corrections. profile: 'auto' (the camera's built-in table where Lightroom uses it), true, false.
-    optics: { profile: 'auto', distortion: 100, vignetting: 100, ca: true, manualDistortion: 0, manualVignette: 0, manualMidpoint: 50, vertical: 0, horizontal: 0 },
+    // The shapes Highlights and Shadows work with (ZONE_SHAPES_2 in the engine); 1 in edits from before.
+    zones: 2,
+    // Lens corrections. profile: 'match' (framed like the camera's JPEG; without one, as 'auto'), 'auto'
+    // (the lens's own table where Lightroom uses it; edits made before 'match'), true (that table), false.
+    optics: { profile: 'match', distortion: 100, vignetting: 100, ca: true, manualDistortion: 0, manualVignette: 0, manualMidpoint: 50, vertical: 0, horizontal: 0 },
     // Spot removal (Heal / Clone), applied to the source in order; see src/retouch.js.
     retouch: [],
     // Reshape: Liquify strokes and face sculpting (src/warp.js), before spot removal.
     warp: { strokes: [], eyes: 0, face: 0, nose: 0, smile: 0, faces: null },
-    // Profile (RAWs): 'color' (Rembrandt Color) or 'standard' (Rembrandt Standard); see PROFILES in color.js.
-    // RAWs: look like the camera's own JPEG of the shot (a new photo's default); 'color', 'standard'.
+    // Profile (RAWs): 'camera' looks like the camera's own JPEG of the shot (src/camera-match.js); 'color'
+    // (Rembrandt Color), 'standard' (Rembrandt Standard); see PROFILES in color.js.
     profile: 'camera',
-    // Match my camera: the camera's own colour, learned from its JPEGs (src/camera-match.js). RAWs only.
-    cameraLook: false,
     // Look (looks.js): a built-in film look ('film:…') or an imported .cube ('cube:…'), on display colour.
     look: { lut: null, amount: 100 },
     ai: {

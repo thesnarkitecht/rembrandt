@@ -18,7 +18,8 @@ function setup({ viewerPhoto = { id: 'open' } } = {}) {
     viewer: { photo: () => viewerPhoto, show: async (e) => log.push(['show', e.id]) },
     decode: async (e) => ({ src: { id: e.id }, sample: { id: e.id }, aspect: 1.5, camKey: e.cam || null, meta: { lens: e.lens } }),
     stats: (sample) => ({ of: sample.id }),
-    lens: async (e, d) => (e.lensProfile ?? (d.meta.lens ? `lensfun:${d.meta.lens}` : null)),
+    prepareLook: async (e, d) => (d.meta.lens ? `lensfun:${d.meta.lens}` : null),
+    applyLook: (e, d, ready) => engine.setLensProfile(ready),
     prepare: async (work, p) => log.push(['prepare', work.photo.id, p.exposure]),
     mats: () => ({}),
   };

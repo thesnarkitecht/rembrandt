@@ -17,6 +17,10 @@ import { VERT, DOWN, GAUSS, BOX, RESAMPLE, BLIT, LENS, GF_STATS, GF_COEF, HAZE_D
 import { createPasses } from './passes.js';
 import { INPUT_UNIFORMS, preUniforms, mainUniforms, finalUniforms, curveIsIdentity, curveLUT, opticsLut } from './pipeline.js';
 
+// The camera's sharpening (src/camera-match.js): boosts at two radii, as parts of the picture's height, so
+// it looks the same at any working size.
+const crispUniform = ([fine, broad] = [0, 0], h) => [fine, Math.max(0.75, h * 1.5 / 4000), broad, Math.max(1.5, h * 4 / 4000)];
+
 export const PREVIEW_LONG = 2560;
 const FULL_CAP = 8192;
 
@@ -401,8 +405,10 @@ export class Engine {
     if (this.linear) {
       if (w === this.fullW && h === this.fullH) { src = this.fullLinear; ownSrc = false; }
       else {
-        const r = this.target(w, h);
-        this.draw(this.P.resample, { uIn: this.fullLinear, uInSize: [this.fullW, this.fullH], uOutSize: [w, h] }, r);
+        const t = this.target(w, this.fullH), r = this.target(w, h);
+        this.draw(this.P.resample, { uIn: this.fullLinear, uScale: this.fullW / w, uAxis: 0 }, t);
+        this.draw(this.P.resample, { uIn: t.tex, uScale: this.fullH / h, uAxis: 1 }, r);
+        this.free(t);
         src = r.tex;
         gl.deleteFramebuffer(r.fbo);
       }
@@ -456,6 +462,7 @@ export class Engine {
   // The camera's built-in lens correction for the current photo (see opticsLut), or null.
   setLensProfile(profile) {
     this.lensProfile = profile || null;
+    this.lensId = (this.lensId || 0) + 1;
     if (this.L) this.L.baseKey = null;
   }
 
@@ -464,7 +471,7 @@ export class Engine {
     const L = this.L, gl = this.gl;
     const lens = opticsLut(p.optics, this.lensProfile, L.w / L.h);
     const sk = this.passes.key('source', p);
-    const key = `${lens ? lens.key : '-'}|${sk}|${L.w}x${L.h}|${this.token}`;
+    const key = `${lens ? `${this.lensId}:${lens.key}` : '-'}|${sk}|${L.w}x${L.h}|${this.token}`;
     if (L.baseKey === key) return key;
     let cur = null;
     if (lens) {
@@ -478,7 +485,7 @@ export class Engine {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 33, 1, gl.RGBA, gl.FLOAT, lens.data);
       cur = this.tgt('lens', gl.RGBA16F, true);
-      this.draw(this.P.lens, { uIn: L.src, uLut: this.lutTex, uSize: [L.w, L.h], uFill: lens.fill, uPersp: lens.persp }, cur);
+      this.draw(this.P.lens, { uIn: L.src, uLut: this.lutTex, uSize: [L.w, L.h], uFill: lens.fill, uPersp: lens.persp, uShift: lens.shift }, cur);
     }
     if (sk) {
       // Source passes work on a float copy they may change in place.
@@ -601,11 +608,28 @@ export class Engine {
     if (this.luts.has(key)) return;
     const rgba = new Float32Array(size * size * size * 4);
     for (let i = 0; i < size * size * size; i++) { rgba[i * 4] = data[i * 3]; rgba[i * 4 + 1] = data[i * 3 + 1]; rgba[i * 4 + 2] = data[i * 3 + 2]; rgba[i * 4 + 3] = 1; }
-    const t = gl.createTexture();
+    this.luts.set(key, { tex: this.texture3d(size, size, size, rgba), size });
+  }
+  texture3d(w, h, d, rgba) {
+    const gl = this.gl, t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_3D, t);
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, size, size, size, 0, gl.RGBA, gl.FLOAT, rgba);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, w, h, d, 0, gl.RGBA, gl.FLOAT, rgba);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
-    this.luts.set(key, { tex: t, size });
+    return t;
+  }
+  // Camera Matching: a photo's look (src/camera-match.js) as textures, uploaded on first use. The last
+  // few are kept.
+  camUniforms(look) {
+    if (!look || !this.linear) return { uCamOn: 0, uCrisp: [0, 0, 0, 0] };
+    this.camLooks ||= new Map();
+    let t = this.camLooks.get(look.id);
+    if (!t) {
+      const rgba = (src, ch) => { const n = src.length / ch, o = new Float32Array(n * 4); for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) o[i * 4 + c] = src[i * ch + c]; return o; };
+      t = { lut: this.texture3d(look.n, look.n, look.n, rgba(look.lut, 3)), gain: look.gain && this.texture3d(...look.dims, rgba(look.gain, 1)) };
+      this.camLooks.set(look.id, t);
+      if (this.camLooks.size > 4) { const [id, old] = this.camLooks.entries().next().value; this.gl.deleteTexture(old.lut); if (old.gain) this.gl.deleteTexture(old.gain); this.camLooks.delete(id); }
+    }
+    return { uCamOn: 1, uCamLut: t.lut, uCamN: look.n, uCamShape: look.shape, uCamLocal: t.gain ? 1 : 0, uCamGain: t.gain, uCamDims: look.dims, uCrisp: crispUniform(look.crisp, this.L.h) };
   }
   hasLut(key) { return !!this.luts?.has(key); }
   dummy3d() {
@@ -621,6 +645,7 @@ export class Engine {
     return {
       uLutOn: lut ? 1 : 0, uLut: lut?.tex || null, uLutN: lut?.size || 2, uLutAmt: (p.look?.amount ?? 0) / 100,
       ...finalUniforms(p, this.fullW, this.fullH, this.L.h, this.linear),
+      ...this.camUniforms(p._camLook),
       uIn: out.tex, uCurve: this.curve,
       uCurveOn: curveIsIdentity(p.curve) ? 0 : 1,
       uToImage: v.toImage, uToCrop: v.toCrop,
@@ -632,7 +657,9 @@ export class Engine {
       uOverlay: v.overlayId ? 1 : 0,
       uBg: v.bg || this.bg || [0.07, 0.075, 0.085],
       uInSize: [this.L.w, this.L.h],
-      uLod: v.lod || 0,
+      // Half a level sharper than the pixel size asks for: between levels, blending with the smaller one
+      // visibly softened every photo at Fit (a fifth of its finest detail).
+      uLod: Math.max(0, (v.lod || 0) - 0.5),
     };
   }
 

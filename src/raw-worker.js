@@ -96,7 +96,7 @@ self.onmessage = async ({ data: msg }) => {
     const t2 = performance.now();
     const L = lut();
     // `long`: a small copy only (box-averaged to about that long edge), for analysis that doesn't need
-    // every pixel (Match my camera): much less to convert, send and upload.
+    // every pixel: much less to convert, send and upload.
     const f = long && Math.max(w, h) > long ? Math.ceil(Math.max(w, h) / long) : 1;
     const ow = Math.floor(w / f), oh = Math.floor(h / f);
     const out = new Uint16Array(ow * oh * 4);

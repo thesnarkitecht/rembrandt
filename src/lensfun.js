@@ -35,9 +35,13 @@ function tokens(s) {
 // (II, III) must all agree; the other words (series, coatings, "Asph.") only mostly, since cameras
 // abbreviate them. Maker words are optional on either side.
 const VER = /^(ii|iii|iv|v|vi|mark)$/;
+// Sigma sold different lenses under one focal length and aperture: its EX line, then Art, Contemporary
+// and Sports ("| A", "[C]" in Lensfun). A lens of one line never matches another's.
+const sigmaLine = (name) => (/sigma|\bD[GCN]\b/i.test(name) ? /\bEX\b/.test(name) ? 'ex' : (/\b(Art|Contemporary|Sports)\b/i.exec(name)?.[1] || /[|[]\s*([ACS])\b/.exec(name)?.[1] || '')[0]?.toLowerCase() : undefined);
 export function matchLens(lenses, name, make = '', crop = 0) {
   const have = new Set([...tokens(name), ...tokens(make)]);
   const haveVer = [...have].filter((t) => VER.test(t));
+  const line = sigmaLine(name);
   let best = null, bestScore = 0;
   for (const l of lenses) {
     const maker = new Set(tokens(l.k));
@@ -47,6 +51,7 @@ export function matchLens(lenses, name, make = '', crop = 0) {
     const core = need.filter((t) => /\d/.test(t) || VER.test(t));
     if (!core.some((t) => /^\d/.test(t)) || !core.every((t) => have.has(t))) continue;
     if (haveVer.some((v) => !need.includes(v))) continue;
+    if (line && (sigmaLine(l.n) || line) !== line) continue;
     const words = need.filter((t) => !core.includes(t));
     const hit = words.filter((t) => have.has(t)).length;
     if (words.length && hit / words.length < 0.5 && hit < 3) continue;

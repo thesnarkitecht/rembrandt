@@ -21,7 +21,7 @@ the complete corresponding source code stays available under the GPL as the lice
 Contributions are accepted under the same terms, including this permission.
 
 ## LibRaw 0.21.4 (CDDL-1.0 or LGPL-2.1)
-© LibRaw LLC. `native/LibRaw/` contains the unmodified LibRaw 0.21.4 sources; `native/build-libraw.sh`
+© LibRaw LLC. `native/LibRaw/` contains the LibRaw 0.21.4 sources with one fix (`libraw_swab`, in-place byte swapping); `native/build-libraw.sh`
 compiles them with `native/lumen_raw.cpp` into `src/vendor/libraw/lumen-raw.{js,wasm}`.
 Rembrandt uses LibRaw under the terms of the GNU Lesser General Public License 2.1
 (`native/LibRaw/LICENSE.LGPL`), which is compatible with Rembrandt's GPL-3.0-or-later. The LibRaw source code is available at https://www.libraw.org and in

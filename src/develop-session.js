@@ -4,12 +4,12 @@
 // Copyright © 2026 the Rembrandt contributors. Licensed under the GNU GPL v3 or later (see LICENSE).
 //
 // deps: {
-//   engine,                              // setImage, setLensProfile, camKey, readPixels
+//   engine,                              // setImage, setLensProfile, camKey, photoLook, readPixels
 //   viewer: { photo(), show(photo) },    // the photo open in the editor (or null), and putting it back
 //   decode(photo, opts),                 // → { src, sample, aspect, camKey, meta, bitmap?, linear? }
 //   stats(sample),                       // scene statistics, as the viewer computes them
-//   lens(photo, decoded),                // → lens profile: built-in, else Lensfun, else null
-//   photoLook(photo),                    // → the photo's Camera Matching look, or null
+//   prepareLook(photo, decoded),         // reads what Camera Matching needs, before the engine changes; opaque
+//   applyLook(photo, decoded, ready),    // sets the engine's lens profile and Camera Matching look
 //   prepare(work, params),               // AI, faces and background for these settings
 //   mats(params, aspect, w, h),          // output matrices for readPixels
 // }
@@ -31,10 +31,10 @@ export function createDeveloper(deps) {
       const engine = deps.engine;
       borrowed = dirty = true;
       const d = await deps.decode(photo, opts);
+      const ready = opts.quick ? null : await deps.prepareLook(photo, d);
       await engine.setImage(d.src, d.sample ? deps.stats(d.sample) : {});
       engine.camKey = opts.quick ? null : d.camKey;
-      engine.photoLook = opts.quick ? null : deps.photoLook?.(photo) || null;
-      engine.setLensProfile(opts.quick ? null : await deps.lens(photo, d));
+      if (opts.quick) { engine.photoLook = null; engine.setLensProfile(null); } else deps.applyLook(photo, d, ready);
       const work = { photo, decoded: d, ai: photo.ai };
       let closed = false;
       const prepare = async (p) => { if (!opts.quick) await deps.prepare(work, p); };

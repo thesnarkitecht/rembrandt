@@ -667,7 +667,10 @@ void 	LibRaw::libraw_swab(void *arr, size_t len)
 		array++;
 	}
 #else
-	swab((char*)arr,(char*)arr,len);
+	// Rembrandt: swab() on overlapping memory is undefined (musl, so the WebAssembly build, writes the
+	// same byte twice, which turned iPhone ProRAW files white). Swap in place by hand.
+	unsigned char *b = (unsigned char *)arr;
+	for (size_t i = 0; i + 1 < len; i += 2) { unsigned char t = b[i]; b[i] = b[i + 1]; b[i + 1] = t; }
 #endif
 
 }

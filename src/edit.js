@@ -12,6 +12,12 @@ export function hydrate(stored, aspect) {
   const p = deepMerge(defaultParams(aspect), clone(stored));
   // Edits made before profiles existed keep the look they were made with (Rembrandt Standard).
   if (!('profile' in stored)) p.profile = 'standard';
+  if (!('zones' in stored)) p.zones = 1;
+  // “Match my camera” (up to 0.3.36) is now what Camera Matching does.
+  if (stored.cameraLook) p.profile = 'camera';
+  delete p.cameraLook;
+  // Edits from before framing followed the camera's JPEG keep the framing they were made on.
+  if (!stored.optics?.profile && stored.optics?.profile !== false) p.optics.profile = 'auto';
   return p;
 }
 
